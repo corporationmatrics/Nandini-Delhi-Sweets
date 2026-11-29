@@ -19,8 +19,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -30,7 +30,36 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
+      },
+    },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('/src/engine/thermalPrinter') || id.includes('/src/engine/upiQr')) {
+              return 'engine-thermal';
+            }
+            if (!id.includes('node_modules')) return;
+            if (id.includes('@firebase/firestore') || id.includes('/firebase/firestore')) {
+              return 'vendor-firebase-firestore';
+            }
+            if (id.includes('/firebase/') || id.includes('/@firebase/')) {
+              return 'vendor-firebase-core';
+            }
+            if (id.includes('/qrcode/') || id.includes('/dijkstrajs/')) {
+              return 'vendor-qrcode';
+            }
+            if (id.includes('/lucide-react/')) return 'vendor-icons';
+            if (
+              id.includes('/react/') ||
+              id.includes('/react-dom/') ||
+              id.includes('/scheduler/')
+            ) {
+              return 'vendor-react';
+            }
+          },
+        },
       },
     },
     server: {

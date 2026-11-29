@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { CheckCircle2, Megaphone, PlusCircle, TrendingUp } from 'lucide-react';
 import { computeCampaignROI, formatINR } from '../engine/ledger';
+import { shiftIsoDate } from '../engine/dateUtils';
 import type { BranchId, BusinessState, MarketingCampaign } from '../engine/types';
 
 interface MarketingViewProps {
@@ -31,7 +32,7 @@ export function MarketingView({ state, onAddCampaign }: MarketingViewProps) {
       name: name.trim(),
       channel,
       startDate: state.todayDate,
-      endDate: '2026-12-10',
+      endDate: shiftIsoDate(state.todayDate, 12),
       status: 'ACTIVE',
       spendINR,
       ordersAttributed,
@@ -42,8 +43,8 @@ export function MarketingView({ state, onAddCampaign }: MarketingViewProps) {
       newCustomers: Math.round(ordersAttributed * 0.38),
       returningCustomers: Math.round(ordersAttributed * 0.62),
       attributionConfidencePct: channel === 'WHATSAPP' ? 89 : 74,
-      topProductId: 'prod-kaju-katli',
-      bestBranchId: 'BRANCH_A' as BranchId,
+      topProductId: state.products[0]?.id ?? 'prod-kaju-katli',
+      bestBranchId: (state.branches[1]?.id ?? state.branches[0]?.id ?? 'MAIN') as BranchId,
     });
     setCreatedMsg(`Campaign "${name.trim()}" added to Marketing Intelligence.`);
     setName('');

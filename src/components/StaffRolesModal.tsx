@@ -7,14 +7,28 @@ import {
   type StaffRole,
 } from '../engine/firestoreValidation';
 import { listStaffMembers, removeStaffMember, upsertStaffMember } from '../lib/firestoreRepo';
+import type { Branch } from '../engine/types';
 
 interface StaffRolesModalProps {
   open: boolean;
   ownerUid: string;
+  branches?: Branch[];
+  onInviteByEmail?: (params: {
+    email: string;
+    displayName: string;
+    role: StaffRole;
+    branchId: StaffBranchScope;
+  }) => unknown;
   onClose: () => void;
 }
 
-export function StaffRolesModal({ open, ownerUid, onClose }: StaffRolesModalProps) {
+export function StaffRolesModal({
+  open,
+  ownerUid,
+  branches = [],
+  onInviteByEmail,
+  onClose,
+}: StaffRolesModalProps) {
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -50,13 +64,28 @@ export function StaffRolesModal({ open, ownerUid, onClose }: StaffRolesModalProp
 
   const handleAddStaff = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!uid.trim() || !displayName.trim()) {
-      setError('Enter both Staff Firebase UID and Name.');
+    if (!displayName.trim()) {
+      setError('Enter the staff member’s Full Name.');
+      return;
+    }
+    if (!uid.trim() && !email.trim()) {
+      setError('Enter either the staff member’s Google Email (for instant invite) or Firebase UID.');
       return;
     }
     setSaving(true);
     setError(null);
     try {
+      if (!uid.trim() && email.trim() && onInviteByEmail) {
+        onInviteByEmail({
+          email: email.trim(),
+          displayName: displayName.trim(),
+          role,
+          branchId,
+        });
+        setDisplayName('');
+        setEmail('');
+        return;
+      }
       const updated = await upsertStaffMember(ownerUid, {
         uid: uid.trim(),
         displayName: displayName.trim(),
@@ -124,10 +153,10 @@ export function StaffRolesModal({ open, ownerUid, onClose }: StaffRolesModalProp
               <span>Nandini Delhi Sweets · Role-Based Access</span>
             </div>
             <h2 id="staff-roles-title" className="font-display font-bold text-lg mt-0.5">
-              Staff Accounts (Owner · Cashier · Halwai)
+              Staff Accounts (Owner · Branch Manager · Cashier · Halwai)
             </h2>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              Authorize counter cashiers and kitchen halwais across branches with role-scoped database permissions.
+              Invite staff by Google email or activate by UID with exact role and branch permissions.
             </p>
           </div>
           <button
@@ -151,27 +180,27 @@ export function StaffRolesModal({ open, ownerUid, onClose }: StaffRolesModalProp
         <form onSubmit={handleAddStaff} className="p-4 rounded-xl border space-y-3" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-muted)' }}>
           <div className="flex items-center gap-1.5 text-xs font-bold">
             <UserPlus className="w-3.5 h-3.5" style={{ color: 'var(--accent-primary)' }} />
-            <span>Authorize Staff Member</span>
+            <span>Invite or Authorize Staff Member</span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="text-xs space-y-1">
-              <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>Staff UID (from their sign-in screen)</span>
-              <input
-                type="text"
-                value={uid}
-                onChange={(e) => setUid(e.target.value)}
-                placeholder="e.g. a1b2c3d4e5f6..."
-                className="w-full px-3 py-2 rounded-lg border text-xs bg-transparent"
-                style={{ borderColor: 'var(--border-strong)' }}
-              />
-            </label>
-            <label className="text-xs space-y-1">
-              <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>Full Name</span>
+              <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>Full Name *</span>
               <input
                 type="text"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 placeholder="e.g. Master Rameshwar Sahu"
+                className="w-full px-3 py-2 rounded-lg border text-xs bg-transparent"
+                style={{ borderColor: 'var(--border-strong)' }}
+              />
+            </label>
+            <label className="text-xs space-y-1">
+              <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>Google Email (Auto-activates on sign-in)</span>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="e.g. cashier@gmail.com"
                 className="w-full px-3 py-2 rounded-lg border text-xs bg-transparent"
                 style={{ borderColor: 'var(--border-strong)' }}
               />
@@ -186,6 +215,7 @@ export function StaffRolesModal({ open, ownerUid, onClose }: StaffRolesModalProp
               >
                 <option value="cashier">Cashier — POS Billing &amp; Transfer Receipt</option>
                 <option value="halwai">Halwai — Production Batches &amp; Dispatch</option>
+                <option value="branch_manager">Branch Manager — Full Assigned Branch Ops</option>
                 <option value="owner">Owner — Full Access &amp; Margins</option>
               </select>
             </label>
@@ -198,18 +228,24 @@ export function StaffRolesModal({ open, ownerUid, onClose }: StaffRolesModalProp
                 style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-surface)' }}
               >
                 <option value="ALL">All Branches</option>
-                <option value="MAIN">HQ-01 · Main Production Centre</option>
-                <option value="BRANCH_A">BR-A · Civil Lines</option>
-                <option value="BRANCH_B">BR-B · Pandri Market</option>
+                {branches.length > 0 ? (
+                  branches.map((br) => (
+                    <option key={br.id} value={br.id}>
+                      {br.code} · {br.name}
+                    </option>
+                  ))
+                ) : (
+                  <option value="MAIN">HQ-01 · Main Production Centre</option>
+                )}
               </select>
             </label>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="Optional Google email (stored privately)"
+              type="text"
+              value={uid}
+              onChange={(e) => setUid(e.target.value)}
+              placeholder="Optional: Firebase UID (leave blank to invite by email)"
               className="flex-1 min-w-[200px] px-3 py-2 rounded-lg border text-xs bg-transparent"
               style={{ borderColor: 'var(--border-strong)' }}
             />
@@ -218,7 +254,7 @@ export function StaffRolesModal({ open, ownerUid, onClose }: StaffRolesModalProp
               disabled={saving}
               className="matrics-cta px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-50"
             >
-              {saving ? 'Saving…' : 'Save Staff Role'}
+              {saving ? 'Saving…' : uid.trim() ? 'Save Staff Role' : 'Send Email Invite'}
             </button>
           </div>
         </form>

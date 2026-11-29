@@ -1,9 +1,12 @@
 import { useMemo, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   Code2,
+  Copy,
   Download,
   FileText,
+  MessageCircle,
   Printer,
   Scissors,
   Terminal,
@@ -14,17 +17,23 @@ import {
   compileEscPosBytes,
   formatEscPosHexPreview,
   generateDeterministicBarcodeBars,
-  generateDeterministicQrMatrix,
   getColumnsForPaperWidth,
   type ThermalDocumentPayload,
   type ThermalPaperWidth,
 } from '../engine/thermalPrinter';
+import { buildWhatsAppUrl } from '../engine/whatsappShare';
 import type { ThermalPrinterController } from '../hooks/useThermalPrinter';
+import { ScannableQrSvg } from './LiveUpiQrCard';
 
 export interface ThermalPrintRequest {
   title: string;
   defaultPaperWidth: ThermalPaperWidth;
   buildForWidth: (width: ThermalPaperWidth) => ThermalDocumentPayload;
+  whatsappShare?: {
+    phone?: string;
+    message: string;
+    label?: string;
+  };
 }
 
 interface ThermalPrinterModalProps {
@@ -44,6 +53,7 @@ export function ThermalPrinterModal({
   const [copies, setCopies] = useState<1 | 2>(printer.settings.printCopies);
   const [viewMode, setViewMode] = useState<'paper' | 'escpos'>('paper');
   const [justPrintedMsg, setJustPrintedMsg] = useState<string | null>(null);
+  const [copiedWa, setCopiedWa] = useState(false);
 
   // Keep local width aligned when opening a new document type (e.g., 50x30mm batch label vs 80mm receipt)
   const [lastRequestTitle, setLastRequestTitle] = useState<string | null>(null);
@@ -53,6 +63,7 @@ export function ThermalPrinterModal({
     setCopies(printer.settings.printCopies);
     setViewMode('paper');
     setJustPrintedMsg(null);
+    setCopiedWa(false);
   }
 
   const documentPayload = useMemo(() => {
@@ -79,10 +90,11 @@ export function ThermalPrinterModal({
     [documentPayload?.barcodeValue]
   );
 
-  const qrMatrix = useMemo(
-    () => (documentPayload?.upiQrPayload ? generateDeterministicQrMatrix(documentPayload.upiQrPayload, 17) : null),
-    [documentPayload?.upiQrPayload]
-  );
+  const upiAmountLabel = useMemo(() => {
+    if (!documentPayload?.upiQrPayload) return null;
+    const match = documentPayload.upiQrPayload.match(/[?&]am=([^&]+)/);
+    return match ? decodeURIComponent(match[1]) : null;
+  }, [documentPayload?.upiQrPayload]);
 
   if (!request || !documentPayload) return null;
 
@@ -216,32 +228,23 @@ export function ThermalPrinterModal({
                     {documentPayload.lines.join('\n')}
                   </pre>
 
-                  {/* UPI Payment QR Block for GST Receipts */}
-                  {qrMatrix && (
-                    <div className="pt-2 border-t border-dashed border-stone-400 flex flex-col items-center gap-1">
-                      <svg
-                        viewBox={`0 0 ${qrMatrix.length} ${qrMatrix.length}`}
-                        className="w-20 h-20 bg-white p-1 border border-stone-300"
-                        role="img"
-                        aria-label="UPI Payment QR Code"
-                      >
-                        {qrMatrix.map((row, rIdx) =>
-                          row.map((filled, cIdx) =>
-                            filled ? (
-                              <rect
-                                key={`${rIdx}-${cIdx}`}
-                                x={cIdx}
-                                y={rIdx}
-                                width="1"
-                                height="1"
-                                fill="#111111"
-                              />
-                            ) : null
-                          )
-                        )}
-                      </svg>
-                      <span className="font-mono-num text-[10px] text-stone-700">
-                        SCAN TO PAY VIA UPI
+                  {/* Genuine Scannable UPI Payment QR Block for GST Receipts */}
+                  {documentPayload.upiQrPayload && (
+                    <div
+                      data-testid="thermal-upi-qr-block"
+                      data-upi-uri={documentPayload.upiQrPayload}
+                      className="pt-2 border-t border-dashed border-stone-400 flex flex-col items-center gap-1"
+                    >
+                      <div className="bg-white p-1.5 border border-stone-300 rounded-xs">
+                        <ScannableQrSvg payload={documentPayload.upiQrPayload} sizePx={116} />
+                      </div>
+                      <span className="font-mono-num text-[10px] font-bold text-stone-800">
+                        {upiAmountLabel
+                          ? `SCAN TO PAY Rs.${upiAmountLabel} VIA UPI`
+                          : 'SCAN TO PAY VIA UPI'}
+                      </span>
+                      <span className="font-mono-num text-[9px] text-stone-600">
+                        GPay · PhonePe · Paytm · BHIM
                       </span>
                     </div>
                   )}
@@ -461,16 +464,55 @@ export function ThermalPrinterModal({
               <button
                 type="button"
                 onClick={handlePrintNow}
-                className="w-full py-3 rounded-xl text-sm font-semibold matrics-accent-btn flex items-center justify-center gap-2"
+                className="w-full py-3 rounded-xl text-sm font-semibold matrics-accent-btn flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Printer className="w-4 h-4" />
                 <span>Print Thermal Ticket Now</span>
               </button>
 
+              {request.whatsappShare && (
+                <div className="grid grid-cols-2 gap-2">
+                  <a
+                    href={buildWhatsAppUrl(
+                      request.whatsappShare.phone,
+                      request.whatsappShare.message
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="thermal-whatsapp-send-link"
+                    className="py-2.5 px-3 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center gap-1.5"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>{request.whatsappShare.label || 'WhatsApp Bill'}</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(request.whatsappShare!.message);
+                        setCopiedWa(true);
+                        window.setTimeout(() => setCopiedWa(false), 2000);
+                      } catch {
+                        // ignore clipboard errors
+                      }
+                    }}
+                    className="py-2.5 px-3 rounded-xl text-xs font-semibold border flex items-center justify-center gap-1.5 cursor-pointer"
+                    style={{ borderColor: 'var(--border-strong)' }}
+                  >
+                    {copiedWa ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedWa ? 'Copied!' : 'Copy Bill Text'}</span>
+                  </button>
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={handleExportBin}
-                className="w-full py-2.5 rounded-xl text-xs font-semibold border flex items-center justify-center gap-2"
+                className="w-full py-2.5 rounded-xl text-xs font-semibold border flex items-center justify-center gap-2 cursor-pointer"
                 style={{ borderColor: 'var(--border-strong)' }}
               >
                 <Download className="w-3.5 h-3.5" />

@@ -826,70 +826,81 @@ export function RecipeBomView({
           </div>
 
           <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-            {(activeRecipe.processSteps ?? []).map((step) => (
-              <div key={step.stepNumber} className="p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
-                <div className="lg:col-span-5 flex items-start gap-3">
-                  <div
-                    className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-mono-num font-bold shrink-0 border"
-                    style={{ borderColor: 'var(--border-strong)', color: 'var(--accent-primary)' }}
-                  >
-                    {step.stepNumber}
-                  </div>
-                  <div>
-                    <div className="font-semibold text-sm flex flex-wrap items-center gap-2">
-                      <span>{step.stageName}</span>
-                      {step.measurementRequired && (
-                        <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded border border-emerald-500/40 text-emerald-700 dark:text-emerald-300">
-                          Scale Checkpoint
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
-                      {step.processNotes}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="lg:col-span-4 grid grid-cols-3 gap-2 text-xs">
-                  <div className="p-2.5 rounded-lg" style={{ backgroundColor: 'var(--bg-surface-muted)' }}>
-                    <div className="text-[10px] flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
-                      <Thermometer className="w-3 h-3" /> Temp
-                    </div>
-                    <div className="font-mono-num font-semibold mt-0.5">
-                      {step.tempMinC != null && step.tempMaxC != null
-                        ? `${step.tempMinC}–${step.tempMaxC}°C`
-                        : 'Ambient'}
-                    </div>
-                  </div>
-                  <div className="p-2.5 rounded-lg" style={{ backgroundColor: 'var(--bg-surface-muted)' }}>
-                    <div className="text-[10px] flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
-                      <Clock className="w-3 h-3" /> Duration
-                    </div>
-                    <div className="font-mono-num font-semibold mt-0.5">{step.expectedDurationMin} min</div>
-                  </div>
-                  <div className="p-2.5 rounded-lg" style={{ backgroundColor: 'var(--bg-surface-muted)' }}>
-                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Vessel</div>
-                    <div className="font-semibold mt-0.5 truncate" title={step.equipment}>{step.equipment}</div>
-                  </div>
-                </div>
-
-                <div className="lg:col-span-3 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span style={{ color: 'var(--text-muted)' }}>Expected Mass vs Final</span>
-                    <span className="font-mono-num font-bold">{step.expectedRetentionPct}%</span>
-                  </div>
-                  <div className="h-2 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-surface-muted)' }}>
+            {(activeRecipe.processSteps ?? []).map((step, idx) => {
+              const stepNum = step.stepNumber ?? step.stepNo ?? idx + 1;
+              const stageTitle = step.stageName ?? step.title ?? `Stage ${stepNum}`;
+              const durationMin = step.expectedDurationMin ?? step.durationMin ?? 20;
+              const retentionPct = step.expectedRetentionPct ?? 100;
+              const notes = step.processNotes ?? step.checkpointNote ?? '';
+              const tempLabel =
+                step.tempMinC != null && step.tempMaxC != null
+                  ? `${step.tempMinC}–${step.tempMaxC}°C`
+                  : step.targetTempC != null
+                  ? `${step.targetTempC}°C`
+                  : 'Ambient';
+              return (
+                <div key={`${stepNum}-${stageTitle}`} className="p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+                  <div className="lg:col-span-5 flex items-start gap-3">
                     <div
-                      className="h-full rounded-full"
-                      style={{
-                        width: `${Math.min(100, (step.expectedRetentionPct / 130) * 100)}%`,
-                        backgroundColor: 'var(--accent-primary)',
-                      }}
-                    />
+                      className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-mono-num font-bold shrink-0 border"
+                      style={{ borderColor: 'var(--border-strong)', color: 'var(--accent-primary)' }}
+                    >
+                      {stepNum}
+                    </div>
+                    <div>
+                      <div className="font-semibold text-sm flex flex-wrap items-center gap-2">
+                        <span>{stageTitle}</span>
+                        {step.measurementRequired && (
+                          <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded border border-emerald-500/40 text-emerald-700 dark:text-emerald-300">
+                            Scale Checkpoint
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                        {notes}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-4 grid grid-cols-3 gap-2 text-xs">
+                    <div className="p-2.5 rounded-lg" style={{ backgroundColor: 'var(--bg-surface-muted)' }}>
+                      <div className="text-[10px] flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
+                        <Thermometer className="w-3 h-3" /> Temp
+                      </div>
+                      <div className="font-mono-num font-semibold mt-0.5">{tempLabel}</div>
+                    </div>
+                    <div className="p-2.5 rounded-lg" style={{ backgroundColor: 'var(--bg-surface-muted)' }}>
+                      <div className="text-[10px] flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
+                        <Clock className="w-3 h-3" /> Duration
+                      </div>
+                      <div className="font-mono-num font-semibold mt-0.5">{durationMin} min</div>
+                    </div>
+                    <div className="p-2.5 rounded-lg" style={{ backgroundColor: 'var(--bg-surface-muted)' }}>
+                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Vessel</div>
+                      <div className="font-semibold mt-0.5 truncate" title={step.equipment ?? 'Standard Vessel'}>
+                        {step.equipment ?? 'Standard Vessel'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-3 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span style={{ color: 'var(--text-muted)' }}>Expected Mass vs Final</span>
+                      <span className="font-mono-num font-bold">{retentionPct}%</span>
+                    </div>
+                    <div className="h-2 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-surface-muted)' }}>
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${Math.min(100, (retentionPct / 130) * 100)}%`,
+                          backgroundColor: 'var(--accent-primary)',
+                        }}
+                      />
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -910,28 +921,49 @@ export function RecipeBomView({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
                 <div className="p-3.5 rounded-lg border" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-muted)' }}>
                   <div className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>Colour Standard</div>
-                  <div className="mt-1 font-medium text-sm">{activeRecipe.qualityStandards.colour}</div>
+                  <div className="mt-1 font-medium text-sm">
+                    {activeRecipe.qualityStandards.colour ?? 'Uniform signature golden / house finish'}
+                  </div>
                 </div>
                 <div className="p-3.5 rounded-lg border" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-muted)' }}>
                   <div className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>Texture &amp; Body</div>
-                  <div className="mt-1 font-medium text-sm">{activeRecipe.qualityStandards.texture}</div>
+                  <div className="mt-1 font-medium text-sm">
+                    {activeRecipe.qualityStandards.texture ?? activeRecipe.qualityStandards.textureNote ?? 'Consistent house standard body'}
+                  </div>
                 </div>
                 <div className="p-3.5 rounded-lg border" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-muted)' }}>
-                  <div className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>Size / Dimensions</div>
-                  <div className="mt-1 font-medium text-sm">{activeRecipe.qualityStandards.sizeOrDimensions}</div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>Size / Syrup Brix</div>
+                  <div className="mt-1 font-medium text-sm">
+                    {activeRecipe.qualityStandards.sizeOrDimensions ??
+                      (activeRecipe.qualityStandards.targetSyrupBrix != null
+                        ? `${activeRecipe.qualityStandards.targetSyrupBrix}° Brix Syrup`
+                        : 'Uniform portioned pieces')}
+                  </div>
                 </div>
                 <div className="p-3.5 rounded-lg border" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-muted)' }}>
                   <div className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>Moisture Target</div>
-                  <div className="mt-1 font-mono-num font-bold text-sm">{activeRecipe.qualityStandards.moistureTargetPct}</div>
+                  <div className="mt-1 font-mono-num font-bold text-sm">
+                    {activeRecipe.qualityStandards.moistureTargetPct ??
+                      (activeRecipe.qualityStandards.targetMoisturePct != null
+                        ? `${activeRecipe.qualityStandards.targetMoisturePct}%`
+                        : '14–22%')}
+                  </div>
                 </div>
                 <div className="p-3.5 rounded-lg border" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-muted)' }}>
                   <div className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>Taste &amp; Aroma Profile</div>
-                  <div className="mt-1 font-medium text-sm">{activeRecipe.qualityStandards.tasteProfile}</div>
+                  <div className="mt-1 font-medium text-sm">
+                    {activeRecipe.qualityStandards.tasteProfile ??
+                      activeRecipe.qualityStandards.sensoryNote ??
+                      'Clean dairy aroma & balanced sweetness'}
+                  </div>
                 </div>
                 <div className="p-3.5 rounded-lg border" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-muted)' }}>
                   <div className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>Standard Weight / Piece</div>
                   <div className="mt-1 font-mono-num font-bold text-lg" style={{ color: 'var(--accent-primary)' }}>
-                    {activeRecipe.qualityStandards.weightPerPieceG} g
+                    {activeRecipe.qualityStandards.weightPerPieceG ??
+                      activeRecipe.qualityStandards.pieceWeightGrams ??
+                      35}{' '}
+                    g
                   </div>
                 </div>
               </div>

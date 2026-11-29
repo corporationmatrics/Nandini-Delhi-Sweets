@@ -793,12 +793,13 @@ export function buildDefaultStageMeasurements(
   const steps = recipe.processSteps;
   if (steps && steps.length > 0) {
     return steps.map((step, idx) => {
-      const expectedMassKg = round2((plannedBatchOutputKg * step.expectedRetentionPct) / 100);
+      const retentionPct = step.expectedRetentionPct ?? 100;
+      const expectedMassKg = round2((plannedBatchOutputKg * retentionPct) / 100);
       return {
-        stage: step.stageName,
+        stage: step.stageName ?? step.title ?? `Stage ${idx + 1}`,
         expectedMassKg,
         measuredMassKg: expectedMassKg,
-        equipment: step.equipment,
+        equipment: step.equipment ?? 'Standard Brass Vessel',
         recordedAt: `0${7 + idx}:15`,
         recordedBy: headHalwai,
       };

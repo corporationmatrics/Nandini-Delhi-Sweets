@@ -7,17 +7,7 @@ import {
   Mic,
   Trash2,
 } from 'lucide-react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import { SvgBarChart, SvgLineChart } from './SvgCharts';
 import {
   computeMonthlyProfitabilityTrends,
   computeWasteByBranchData,
@@ -328,35 +318,36 @@ export function IntelligenceView({
                         ))}
                       </div>
 
-                      {/* Inline Recharts Visual for Waste or Profitability Queries */}
+                      {/* Inline SVG Visual for Waste or Profitability Queries */}
                       {(ex.metricCard.intent === 'WASTE_LEVELS' ||
                         ex.metricCard.intent === 'BRANCH_COMPARISON') && (
-                        <div className="h-[150px] w-full pt-1">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <BarChart data={wasteChartSeries} margin={{ top: 6, right: 8, left: 0, bottom: 2 }} barSize={32}>
-                              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" />
-                              <XAxis dataKey="shortName" tick={{ fontSize: 11, fill: 'var(--text-muted)' }} axisLine={false} tickLine={false} />
-                              <YAxis tick={{ fontSize: 10, fill: 'var(--text-muted)' }} axisLine={false} tickLine={false} width={44} tickFormatter={(v: number) => `₹${Math.round(v / 1000)}k`} />
-                              <Tooltip />
-                              <Bar dataKey="spoilageINR" name="Spoilage (₹)" stackId="w" fill="#E11D48" isAnimationActive={false} />
-                              <Bar dataKey="transitLossINR" name="Transit (₹)" stackId="w" fill="#F6720E" isAnimationActive={false} />
-                              <Bar dataKey="expiryRiskINR" name="Expiry Risk (₹)" stackId="w" fill="#F59E0B" radius={[4, 4, 0, 0]} isAnimationActive={false} />
-                            </BarChart>
-                          </ResponsiveContainer>
+                        <div className="h-[155px] w-full pt-1">
+                          <SvgBarChart
+                            data={wasteChartSeries}
+                            xKey="shortName"
+                            height={150}
+                            maxBarWidth={32}
+                            yFormatter={(v) => `₹${Math.round(v / 1000)}k`}
+                            bars={[
+                              { key: 'spoilageINR', name: 'Spoilage (₹)', stackId: 'w', color: '#E11D48' },
+                              { key: 'transitLossINR', name: 'Transit (₹)', stackId: 'w', color: '#F6720E' },
+                              { key: 'expiryRiskINR', name: 'Expiry Risk (₹)', stackId: 'w', color: '#F59E0B' },
+                            ]}
+                          />
                         </div>
                       )}
 
                       {ex.metricCard.intent === 'PROFITABILITY' && (
-                        <div className="h-[150px] w-full pt-1">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <LineChart data={profitabilityTrendSeries} margin={{ top: 6, right: 8, left: 0, bottom: 2 }}>
-                              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" />
-                              <XAxis dataKey="monthLabel" tick={{ fontSize: 11, fill: 'var(--text-muted)' }} axisLine={false} tickLine={false} />
-                              <YAxis tick={{ fontSize: 10, fill: 'var(--text-muted)' }} axisLine={false} tickLine={false} width={44} tickFormatter={(v: number) => `${v}%`} />
-                              <Tooltip />
-                              <Line type="monotone" dataKey="netMarginPct" name="Net Margin %" stroke="#2563EB" strokeWidth={2.5} dot={{ r: 3.5, fill: '#2563EB' }} isAnimationActive={false} />
-                            </LineChart>
-                          </ResponsiveContainer>
+                        <div className="h-[155px] w-full pt-1">
+                          <SvgLineChart
+                            data={profitabilityTrendSeries}
+                            xKey="monthLabel"
+                            height={150}
+                            leftFormatter={(v) => `${v}%`}
+                            series={[
+                              { key: 'netMarginPct', name: 'Net Margin %', color: '#2563EB', dotRadius: 3.5 },
+                            ]}
+                          />
                         </div>
                       )}
 

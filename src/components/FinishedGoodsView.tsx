@@ -135,7 +135,7 @@ export function FinishedGoodsView({
               className="inline-flex items-center p-1 rounded-lg border"
               style={{ backgroundColor: 'var(--bg-surface-muted)', borderColor: 'var(--border-subtle)' }}
             >
-              {(['ALL', 'MAIN', 'BRANCH_A', 'BRANCH_B'] as const).map((b) => (
+              {(['ALL', ...state.branches.map((br) => br.id)] as const).map((b) => (
                 <button
                   key={b}
                   type="button"
@@ -147,7 +147,7 @@ export function FinishedGoodsView({
                       : { color: 'var(--text-muted)' }
                   }
                 >
-                  {b === 'ALL' ? 'All Branches' : state.branches.find((br) => br.id === b)?.code}
+                  {b === 'ALL' ? 'All Branches' : state.branches.find((br) => br.id === b)?.code ?? b}
                 </button>
               ))}
             </div>

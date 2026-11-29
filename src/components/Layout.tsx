@@ -16,6 +16,7 @@ import {
   Moon,
   PackageCheck,
   RotateCcw,
+  Settings,
   ShoppingBag,
   Sparkles,
   Sun,
@@ -51,6 +52,7 @@ export const NAV_MODULES: NavItem[] = [
   { id: 'marketing', num: '08', label: 'Marketing ROI', shortDesc: 'Offers & incremental lift', icon: Megaphone },
   { id: 'finance', num: '09', label: 'Finance & Ledger', shortDesc: 'Cash, GST & audit trail', icon: Landmark },
   { id: 'intelligence', num: '10', label: 'AI Intelligence', shortDesc: 'Forecasts & Hindi advisor', icon: Cpu },
+  { id: 'settings', num: '11', label: 'Shop Setup', shortDesc: 'GST, UPI, stock & go-live', icon: Settings },
 ];
 
 interface LayoutProps {
@@ -60,6 +62,9 @@ interface LayoutProps {
   onChangeTheme: (t: ThemeMode) => void;
   onResetDemo: () => void;
   onOpenGlobe?: () => void;
+  onOpenStorefront?: () => void;
+  branchesCount?: number;
+  firmName?: string;
   role?: StaffRole | null;
   staffProfile?: StaffMember | null;
   signedInUserName?: string | null;
@@ -77,6 +82,9 @@ export function Layout({
   onChangeTheme,
   onResetDemo,
   onOpenGlobe,
+  onOpenStorefront,
+  branchesCount = 3,
+  firmName = 'Nandini Delhi Sweets',
   role = null,
   staffProfile = null,
   signedInUserName = null,
@@ -199,13 +207,13 @@ export function Layout({
           })}
         </nav>
 
-        {/* Footer: Account, Staff Roles, Globe & Reset */}
+        {/* Footer: Account, Staff Roles, Storefront, Globe & Reset */}
         <div
           className="px-4 py-3.5 shrink-0 space-y-2"
           style={{ borderTop: '1px solid var(--sidebar-border)' }}
         >
           <div className="text-[11.5px] leading-snug" style={{ color: 'var(--sidebar-text-muted)' }}>
-            Nandini Delhi Sweets · 3 Branches
+            {firmName} · {branchesCount} {branchesCount === 1 ? 'Branch' : 'Branches'}
           </div>
 
           {signedInUserName ? (
@@ -288,6 +296,29 @@ export function Layout({
                 <span>{isSigningIn ? 'Signing in…' : 'Sign in with Google'}</span>
               </button>
             )
+          )}
+
+          {onOpenStorefront && (
+            <button
+              type="button"
+              data-testid="sidebar-open-storefront-btn"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onOpenStorefront();
+              }}
+              className="w-full flex items-center justify-center gap-2 px-3 py-1.5 rounded-md text-xs font-semibold transition-opacity opacity-95 hover:opacity-100 cursor-pointer"
+              style={{
+                backgroundColor:
+                  theme === 'studio'
+                    ? 'rgba(255, 255, 255, 0.14)'
+                    : 'var(--bg-surface-muted)',
+                border: '1px solid var(--sidebar-border)',
+                color: 'var(--sidebar-text)',
+              }}
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span>Customer Website</span>
+            </button>
           )}
 
           {onOpenGlobe && (

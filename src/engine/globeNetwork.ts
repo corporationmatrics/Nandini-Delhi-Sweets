@@ -165,21 +165,26 @@ export function generateFibonacciSpherePoints(count: number, radius: number): Ve
  */
 export function buildSweetShopGlobeNetwork(state: BusinessState): SweetShopGlobeNetwork {
   const profitability = computeMultiLevelProfitability(state);
-  const mainProfit = profitability.branches.find((b) => b.branchId === 'MAIN');
-  const branchAProfit = profitability.branches.find((b) => b.branchId === 'BRANCH_A');
-  const branchBProfit = profitability.branches.find((b) => b.branchId === 'BRANCH_B');
+  const mainBranch = state.branches.find((b) => b.id === 'MAIN') ?? state.branches[0];
+  const retailBranches = state.branches.filter((b) => b.id !== mainBranch?.id);
+  const branchA = retailBranches[0];
+  const branchB = retailBranches[1];
 
-  const mainBranch = state.branches.find((b) => b.id === 'MAIN');
-  const branchA = state.branches.find((b) => b.id === 'BRANCH_A');
-  const branchB = state.branches.find((b) => b.id === 'BRANCH_B');
+  const mainProfit = profitability.branches.find((b) => b.branchId === mainBranch?.id);
+  const branchAProfit = profitability.branches.find((b) => b.branchId === branchA?.id);
+  const branchBProfit = profitability.branches.find((b) => b.branchId === branchB?.id);
+
+  const totalTransferKg = Math.round(
+    state.transfers.reduce((sum, t) => sum + t.dispatchedQtyKg, 0) * 10
+  ) / 10;
 
   const transferToAKg = state.transfers
-    .filter((t) => t.toBranchId === 'BRANCH_A')
+    .filter((t) => branchA && t.toBranchId === branchA.id)
     .reduce((sum, t) => sum + t.dispatchedQtyKg, 0);
+
   const transferToBKg = state.transfers
-    .filter((t) => t.toBranchId === 'BRANCH_B')
+    .filter((t) => branchB && t.toBranchId === branchB.id)
     .reduce((sum, t) => sum + t.dispatchedQtyKg, 0);
-  const totalTransferKg = Math.round((transferToAKg + transferToBKg) * 10) / 10;
 
   const totalBatchKg = Math.round(
     state.batches.reduce((sum, b) => sum + b.actualOutputKg, 0) * 10

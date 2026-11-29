@@ -1,18 +1,11 @@
 import { useMemo, useState } from 'react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  Line,
-  LineChart,
-  ReferenceLine,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import { ArrowRight, Flame, RotateCcw, TrendingUp } from 'lucide-react';
+import {
+  SvgBarChart,
+  SvgLineChart,
+  type BarSeriesConfig,
+  type LineSeriesConfig,
+} from './SvgCharts';
 import {
   computeMonthlyProfitabilityTrends,
   computeWasteByBranchData,
@@ -275,6 +268,71 @@ export function IntelligenceChartsDashboard({
   const hasInrTrendSeries =
     visibleTrendSeries.revenue || visibleTrendSeries.profit || visibleTrendSeries.wastage;
 
+  const wasteBarSeries = useMemo<BarSeriesConfig<BranchWasteChartDatum>[]>(() => {
+    const stackId = wasteBarLayout === 'stacked' ? 'waste' : undefined;
+    const getOpacity = (entry: BranchWasteChartDatum) =>
+      profitBranch === 'ALL' || profitBranch === entry.branchId ? 1 : 0.35;
+    const list: BarSeriesConfig<BranchWasteChartDatum>[] = [];
+    if (visibleWasteSeries.spoilage) {
+      list.push({
+        key: wasteUnit === 'inr' ? 'spoilageINR' : 'spoilageKg',
+        name: 'Spoilage & Wastage',
+        color: '#E11D48',
+        stackId,
+        getOpacity,
+      });
+    }
+    if (visibleWasteSeries.transit) {
+      list.push({
+        key: wasteUnit === 'inr' ? 'transitLossINR' : 'transitLossKg',
+        name: 'Transit Shortage',
+        color: '#F6720E',
+        stackId,
+        getOpacity,
+      });
+    }
+    if (visibleWasteSeries.expiry) {
+      list.push({
+        key: wasteUnit === 'inr' ? 'expiryRiskINR' : 'expiryRiskKg',
+        name: 'Expiry At-Risk',
+        color: '#F59E0B',
+        stackId,
+        getOpacity,
+      });
+    }
+    return list;
+  }, [wasteBarLayout, wasteUnit, visibleWasteSeries, profitBranch]);
+
+  const trendLineSeries = useMemo<LineSeriesConfig<MonthlyProfitabilityDatum>[]>(() => {
+    const list: LineSeriesConfig<MonthlyProfitabilityDatum>[] = [];
+    if (visibleTrendSeries.revenue) {
+      list.push({ key: 'revenueINR', name: 'Revenue (₹)', color: '#F6720E', axis: 'left', dotRadius: 3.5 });
+    }
+    if (visibleTrendSeries.profit) {
+      list.push({ key: 'netProfitINR', name: 'Realized Net Profit (₹)', color: '#10B981', axis: 'left', dotRadius: 4 });
+    }
+    if (visibleTrendSeries.wastage) {
+      list.push({
+        key: 'wastageINR',
+        name: 'Wastage Drag (₹)',
+        color: '#E11D48',
+        axis: 'left',
+        dashed: true,
+        dotRadius: 3,
+      });
+    }
+    if (visibleTrendSeries.margin) {
+      list.push({
+        key: 'netMarginPct',
+        name: 'Net Margin %',
+        color: '#2563EB',
+        axis: hasInrTrendSeries ? 'right' : 'left',
+        dotRadius: 3.5,
+      });
+    }
+    return list;
+  }, [visibleTrendSeries, hasInrTrendSeries]);
+
   return (
     <section
       aria-label="Visual Performance Dashboards"
@@ -387,112 +445,24 @@ export function IntelligenceChartsDashboard({
           </div>
         </div>
 
-        {/* Recharts Bar Chart */}
+        {/* Lightweight SVG Bar Chart */}
         <div className="h-[260px] w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart
-              data={wasteByBranch}
-              margin={{ top: 10, right: 12, left: 0, bottom: 4 }}
-              barSize={wasteBarLayout === 'stacked' ? 46 : 22}
-              onClick={(chartState) => {
-                const idx =
-                  typeof chartState?.activeTooltipIndex === 'number'
-                    ? chartState.activeTooltipIndex
-                    : -1;
-                if (idx >= 0 && wasteByBranch[idx]) {
-                  handleBarBranchClick(wasteByBranch[idx].branchId);
-                }
-              }}
-            >
-              <CartesianGrid
-                strokeDasharray="3 3"
-                vertical={false}
-                stroke="var(--border-subtle)"
+          <SvgBarChart
+            data={wasteByBranch}
+            xKey="shortName"
+            height={260}
+            maxBarWidth={wasteBarLayout === 'stacked' ? 46 : 24}
+            yFormatter={(v) => (wasteUnit === 'inr' ? formatCompactINR(v) : `${v}kg`)}
+            bars={wasteBarSeries}
+            onBarClick={(row) => handleBarBranchClick(row.branchId)}
+            renderTooltip={(row) => (
+              <WasteBranchTooltip
+                active
+                payload={[{ payload: row }]}
+                unitMode={wasteUnit}
               />
-              <XAxis
-                dataKey="shortName"
-                tick={{ fill: 'var(--text-secondary)', fontSize: 12, fontWeight: 600 }}
-                axisLine={{ stroke: 'var(--border-subtle)' }}
-                tickLine={false}
-              />
-              <YAxis
-                tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                axisLine={false}
-                tickLine={false}
-                width={52}
-                tickFormatter={(v: number) =>
-                  wasteUnit === 'inr' ? formatCompactINR(v) : `${v}kg`
-                }
-              />
-              <Tooltip
-                cursor={{ fill: 'var(--accent-soft)' }}
-                content={<WasteBranchTooltip unitMode={wasteUnit} />}
-              />
-              {visibleWasteSeries.spoilage && (
-                <Bar
-                  dataKey={wasteUnit === 'inr' ? 'spoilageINR' : 'spoilageKg'}
-                  name="Spoilage & Wastage"
-                  stackId={wasteBarLayout === 'stacked' ? 'waste' : undefined}
-                  fill="#E11D48"
-                  radius={wasteBarLayout === 'grouped' ? [4, 4, 0, 0] : [0, 0, 0, 0]}
-                  isAnimationActive={false}
-                  style={{ cursor: 'pointer' }}
-                >
-                  {wasteByBranch.map((entry) => (
-                    <Cell
-                      key={`spoil-${entry.branchId}`}
-                      fill="#E11D48"
-                      fillOpacity={
-                        profitBranch === 'ALL' || profitBranch === entry.branchId ? 1 : 0.35
-                      }
-                    />
-                  ))}
-                </Bar>
-              )}
-              {visibleWasteSeries.transit && (
-                <Bar
-                  dataKey={wasteUnit === 'inr' ? 'transitLossINR' : 'transitLossKg'}
-                  name="Transit Shortage"
-                  stackId={wasteBarLayout === 'stacked' ? 'waste' : undefined}
-                  fill="#F6720E"
-                  radius={wasteBarLayout === 'grouped' ? [4, 4, 0, 0] : [0, 0, 0, 0]}
-                  isAnimationActive={false}
-                  style={{ cursor: 'pointer' }}
-                >
-                  {wasteByBranch.map((entry) => (
-                    <Cell
-                      key={`transit-${entry.branchId}`}
-                      fill="#F6720E"
-                      fillOpacity={
-                        profitBranch === 'ALL' || profitBranch === entry.branchId ? 1 : 0.35
-                      }
-                    />
-                  ))}
-                </Bar>
-              )}
-              {visibleWasteSeries.expiry && (
-                <Bar
-                  dataKey={wasteUnit === 'inr' ? 'expiryRiskINR' : 'expiryRiskKg'}
-                  name="Expiry At-Risk"
-                  stackId={wasteBarLayout === 'stacked' ? 'waste' : undefined}
-                  fill="#F59E0B"
-                  radius={[5, 5, 0, 0]}
-                  isAnimationActive={false}
-                  style={{ cursor: 'pointer' }}
-                >
-                  {wasteByBranch.map((entry) => (
-                    <Cell
-                      key={`expiry-${entry.branchId}`}
-                      fill="#F59E0B"
-                      fillOpacity={
-                        profitBranch === 'ALL' || profitBranch === entry.branchId ? 1 : 0.35
-                      }
-                    />
-                  ))}
-                </Bar>
-              )}
-            </BarChart>
-          </ResponsiveContainer>
+            )}
+          />
         </div>
 
         {/* Interactive Legend Series Filters */}
@@ -591,14 +561,10 @@ export function IntelligenceChartsDashboard({
               borderColor: 'var(--border-subtle)',
             }}
           >
-            {(
-              [
-                { id: 'ALL', label: 'All' },
-                { id: 'MAIN', label: 'HQ-01' },
-                { id: 'BRANCH_A', label: 'BR-A' },
-                { id: 'BRANCH_B', label: 'BR-B' },
-              ] as const
-            ).map((opt) => (
+            {[
+              { id: 'ALL', label: 'All' },
+              ...state.branches.map((br) => ({ id: br.id, label: br.code })),
+            ].map((opt) => (
               <button
                 key={opt.id}
                 type="button"
@@ -657,111 +623,22 @@ export function IntelligenceChartsDashboard({
           </div>
         </div>
 
-        {/* Recharts Multi-Series Trend Line Chart */}
+        {/* Lightweight SVG Multi-Series Trend Line Chart */}
         <div className="h-[260px] w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <LineChart
-              data={monthlyTrends}
-              margin={{ top: 10, right: 8, left: 0, bottom: 4 }}
-            >
-              <CartesianGrid
-                strokeDasharray="3 3"
-                vertical={false}
-                stroke="var(--border-subtle)"
-              />
-              <XAxis
-                dataKey="monthLabel"
-                tick={{ fill: 'var(--text-secondary)', fontSize: 11, fontWeight: 600 }}
-                axisLine={{ stroke: 'var(--border-subtle)' }}
-                tickLine={false}
-              />
-              {hasInrTrendSeries && (
-                <YAxis
-                  yAxisId="inr"
-                  tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                  axisLine={false}
-                  tickLine={false}
-                  width={56}
-                  tickFormatter={(v: number) => formatCompactINR(v)}
-                />
-              )}
-              {visibleTrendSeries.margin && (
-                <YAxis
-                  yAxisId="pct"
-                  orientation={hasInrTrendSeries ? 'right' : 'left'}
-                  tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                  axisLine={false}
-                  tickLine={false}
-                  width={44}
-                  tickFormatter={(v: number) => `${v}%`}
-                />
-              )}
-              <ReferenceLine
-                yAxisId={hasInrTrendSeries ? 'inr' : 'pct'}
-                y={0}
-                stroke="var(--border-strong)"
-                strokeDasharray="4 4"
-              />
-              <Tooltip content={<MonthlyProfitTooltip />} />
-
-              {visibleTrendSeries.revenue && (
-                <Line
-                  yAxisId="inr"
-                  type="monotone"
-                  dataKey="revenueINR"
-                  name="Revenue (₹)"
-                  stroke="#F6720E"
-                  strokeWidth={2.5}
-                  dot={{ r: 3.5, fill: '#F6720E', strokeWidth: 1.5, stroke: '#FFFFFF' }}
-                  activeDot={{ r: 5.5 }}
-                  isAnimationActive={false}
-                />
-              )}
-
-              {visibleTrendSeries.profit && (
-                <Line
-                  yAxisId="inr"
-                  type="monotone"
-                  dataKey="netProfitINR"
-                  name="Realized Net Profit (₹)"
-                  stroke="#10B981"
-                  strokeWidth={2.75}
-                  dot={{ r: 4, fill: '#10B981', strokeWidth: 1.5, stroke: '#FFFFFF' }}
-                  activeDot={{ r: 6 }}
-                  isAnimationActive={false}
-                />
-              )}
-
-              {visibleTrendSeries.wastage && (
-                <Line
-                  yAxisId="inr"
-                  type="monotone"
-                  dataKey="wastageINR"
-                  name="Wastage Drag (₹)"
-                  stroke="#E11D48"
-                  strokeWidth={2}
-                  strokeDasharray="5 4"
-                  dot={{ r: 3, fill: '#E11D48' }}
-                  activeDot={{ r: 5 }}
-                  isAnimationActive={false}
-                />
-              )}
-
-              {visibleTrendSeries.margin && (
-                <Line
-                  yAxisId="pct"
-                  type="monotone"
-                  dataKey="netMarginPct"
-                  name="Net Margin %"
-                  stroke="#2563EB"
-                  strokeWidth={2.5}
-                  dot={{ r: 3.5, fill: '#2563EB', strokeWidth: 1.5, stroke: '#FFFFFF' }}
-                  activeDot={{ r: 5.5 }}
-                  isAnimationActive={false}
-                />
-              )}
-            </LineChart>
-          </ResponsiveContainer>
+          <SvgLineChart
+            data={monthlyTrends}
+            xKey="monthLabel"
+            height={260}
+            leftFormatter={(v) => (hasInrTrendSeries ? formatCompactINR(v) : `${v}%`)}
+            rightFormatter={(v) => `${v}%`}
+            referenceLines={[
+              { y: 0, axis: 'left', color: 'var(--border-strong)' },
+            ]}
+            series={trendLineSeries}
+            renderTooltip={(row) => (
+              <MonthlyProfitTooltip active payload={[{ payload: row }]} />
+            )}
+          />
         </div>
 
         {/* Interactive Trend Line Legend Toggles */}

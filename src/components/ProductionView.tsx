@@ -15,16 +15,7 @@ import {
   TrendingDown,
   UserCheck,
 } from 'lucide-react';
-import {
-  CartesianGrid,
-  ComposedChart,
-  Line,
-  ReferenceLine,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import { SvgLineChart } from './SvgCharts';
 import {
   computeProductionForecast,
   formatINR,
@@ -1557,53 +1548,43 @@ export function ProductionView({
               </div>
             </div>
 
-            {/* Recharts Control Chart */}
+            {/* Lightweight SVG Yield Control Chart */}
             <div className="h-[280px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={chartStats.series} margin={{ top: 12, right: 24, left: 0, bottom: 4 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
-                  <XAxis
-                    dataKey="date"
-                    tick={{ fontSize: 11, fill: 'var(--text-muted)' }}
-                    axisLine={{ stroke: 'var(--border-subtle)' }}
-                  />
-                  <YAxis
-                    domain={[86, 100]}
-                    tickFormatter={(v) => `${v}%`}
-                    tick={{ fontSize: 11, fill: 'var(--text-muted)' }}
-                    axisLine={{ stroke: 'var(--border-subtle)' }}
-                  />
-                  <Tooltip content={<YieldControlTooltip />} />
-                  <ReferenceLine
-                    y={100 - (chartRecipe.controlThresholds?.normalYieldTolerancePct ?? 1.5)}
-                    stroke="#10B981"
-                    strokeDasharray="4 4"
-                    label={{ value: 'Normal Limit', position: 'insideTopRight', fontSize: 10, fill: '#10B981' }}
-                  />
-                  <ReferenceLine
-                    y={100 - (chartRecipe.controlThresholds?.investigationYieldTolerancePct ?? 3.5)}
-                    stroke="#F59E0B"
-                    strokeDasharray="4 4"
-                    label={{ value: 'Investigate', position: 'insideTopRight', fontSize: 10, fill: '#F59E0B' }}
-                  />
-                  <ReferenceLine
-                    y={91.5}
-                    stroke="#EF4444"
-                    strokeDasharray="4 4"
-                    label={{ value: 'Critical', position: 'insideBottomRight', fontSize: 10, fill: '#EF4444' }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="yieldPct"
-                    name="Batch Yield %"
-                    stroke="#F6720E"
-                    strokeWidth={2.5}
-                    isAnimationActive={false}
-                    dot={{ r: 4.5, fill: '#F6720E', strokeWidth: 2, stroke: '#FFFFFF' }}
-                    activeDot={{ r: 6 }}
-                  />
-                </ComposedChart>
-              </ResponsiveContainer>
+              <SvgLineChart
+                data={chartStats.series}
+                xKey="date"
+                height={280}
+                leftDomain={[86, 100]}
+                leftFormatter={(v) => `${v}%`}
+                referenceLines={[
+                  {
+                    y: 100 - (chartRecipe.controlThresholds?.normalYieldTolerancePct ?? 1.5),
+                    color: '#10B981',
+                    label: 'Normal Limit',
+                  },
+                  {
+                    y: 100 - (chartRecipe.controlThresholds?.investigationYieldTolerancePct ?? 3.5),
+                    color: '#F59E0B',
+                    label: 'Investigate',
+                  },
+                  {
+                    y: 91.5,
+                    color: '#EF4444',
+                    label: 'Critical',
+                  },
+                ]}
+                series={[
+                  {
+                    key: 'yieldPct',
+                    name: 'Batch Yield %',
+                    color: '#F6720E',
+                    dotRadius: 4.5,
+                  },
+                ]}
+                renderTooltip={(pt) => (
+                  <YieldControlTooltip active payload={[{ payload: pt }]} />
+                )}
+              />
             </div>
           </section>
 

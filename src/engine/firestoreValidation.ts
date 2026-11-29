@@ -1,3 +1,4 @@
+import { getTodayIsoDate, shiftIsoDate } from './dateUtils';
 import type {
   Branch,
   BranchId,
@@ -5,7 +6,10 @@ import type {
   BulkOrder,
   CustomerProfile,
   ExpenseRecord,
+  GwalaPayoutEntry,
+  GwalaProfile,
   MarketingCampaign,
+  MilkDeliveryEntry,
   ModuleId,
   Product,
   ProductionBatch,
@@ -13,11 +17,14 @@ import type {
   Recipe,
   SalesInvoice,
   ShiftClosingRecord,
+  StaffInviteRecord,
   StockLedgerEntry,
+  StorefrontOrder,
   Supplier,
+  UdhaarTransaction,
 } from './types';
 
-export type StaffRole = 'owner' | 'cashier' | 'halwai';
+export type StaffRole = 'owner' | 'branch_manager' | 'cashier' | 'halwai';
 export type StaffBranchScope = 'ALL' | BranchId;
 
 export interface StaffMember {
@@ -39,7 +46,7 @@ export const ROLE_META: Record<
 > = {
   owner: {
     label: 'Owner',
-    description: 'Full access to recipes, margins, expenses, staff roles, and all 3 branches',
+    description: 'Full access to recipes, margins, expenses, staff roles, and all shop branches',
     allowedModules: [
       'overview',
       'pos',
@@ -52,6 +59,22 @@ export const ROLE_META: Record<
       'marketing',
       'finance',
       'intelligence',
+      'settings',
+    ],
+  },
+  branch_manager: {
+    label: 'Branch Manager',
+    description:
+      'Runs assigned branch POS, shift Z-reports, Udhaar collections, transfers, production & milk register',
+    allowedModules: [
+      'overview',
+      'pos',
+      'recipes',
+      'production',
+      'raw-materials',
+      'finished-goods',
+      'transfers',
+      'finance',
     ],
   },
   cashier: {
@@ -65,6 +88,26 @@ export const ROLE_META: Record<
     allowedModules: ['overview', 'recipes', 'production', 'raw-materials', 'finished-goods', 'transfers'],
   },
 };
+
+export function normalizeInviteEmail(email: string): string {
+  return String(email || '').trim().toLowerCase();
+}
+
+export function isValidInviteEmail(email: string): boolean {
+  const clean = normalizeInviteEmail(email);
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean) && clean.length <= 160;
+}
+
+export function emailToInviteId(email: string): string {
+  const clean = normalizeInviteEmail(email);
+  const slug = clean
+    .replace(/@/g, '-at-')
+    .replace(/[^a-z0-9_-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 72);
+  return `inv-${slug || 'staff'}`;
+}
 
 export function canRoleAccessModule(role: StaffRole | null, moduleId: ModuleId): boolean {
   if (!role) return true; // Local demo mode exposes all modules
@@ -190,6 +233,13 @@ export function sanitizeProductPayload(prod: Product, meta: BaseDocMeta): Record
     hindiName: clampString(prod.hindiName, 100, prod.name),
     category: prod.category,
     sellingPricePerKg: clampNumber(prod.sellingPricePerKg, 0),
+    pricePerPieceINR:
+      prod.pricePerPieceINR !== undefined ? clampNumber(prod.pricePerPieceINR, 0) : undefined,
+    piecesPerKg: prod.piecesPerKg !== undefined ? clampNumber(prod.piecesPerKg, 1, 200) : undefined,
+    defaultSaleUnit: prod.defaultSaleUnit,
+    description: prod.description ? clampString(prod.description, 280) : undefined,
+    isChhattisgarhi: prod.isChhattisgarhi,
+    isFeatured: prod.isFeatured,
     shelfLifeDays: clampNumber(prod.shelfLifeDays, 1),
     storageType: prod.storageType,
     yesterdaySalesKg: clampNumber(prod.yesterdaySalesKg, 0),
@@ -231,9 +281,10 @@ export function sanitizeLedgerEntryPayload(
   createdByUid: string,
   meta: BaseDocMeta
 ): Record<string, unknown> {
+  const today = getTodayIsoDate();
   return stripUndefined({
     id: sanitizeId(entry.id, 80),
-    timestamp: clampString(entry.timestamp, 32, '2026-11-28 09:00'),
+    timestamp: clampString(entry.timestamp, 32, `${today} 09:00`),
     type: entry.type,
     itemKind: entry.itemKind,
     itemId: clampString(entry.itemId, 64, 'item'),
@@ -258,14 +309,15 @@ export function sanitizeProductionBatchPayload(
   createdByUid: string,
   meta: BaseDocMeta
 ): Record<string, unknown> {
+  const today = getTodayIsoDate();
   return stripUndefined({
     id: sanitizeId(batch.id, 64),
     productId: clampString(batch.productId, 64, 'prod'),
     productName: clampString(batch.productName, 100, 'Sweet'),
     recipeVersion: batch.recipeVersion ? clampString(batch.recipeVersion, 24) : undefined,
     branchId: batch.branchId,
-    mfgDate: clampString(batch.mfgDate, 16, '2026-11-28'),
-    expiryDate: clampString(batch.expiryDate, 16, '2026-12-01'),
+    mfgDate: clampString(batch.mfgDate, 16, today),
+    expiryDate: clampString(batch.expiryDate, 16, shiftIsoDate(today, 3)),
     shiftLabel: batch.shiftLabel,
     equipmentId: batch.equipmentId ? clampString(batch.equipmentId, 64) : undefined,
     headHalwai: clampString(batch.headHalwai, 80, 'Halwai'),
@@ -301,16 +353,17 @@ export function sanitizeBranchTransferPayload(
   createdByUid: string,
   meta: BaseDocMeta
 ): Record<string, unknown> {
+  const today = getTodayIsoDate();
   return stripUndefined({
     id: sanitizeId(trf.id, 64),
-    createdAtLabel: clampString(trf.createdAt, 32, '2026-11-28 09:00'),
+    createdAtLabel: clampString(trf.createdAt, 32, `${today} 09:00`),
     fromBranchId: trf.fromBranchId,
     toBranchId: trf.toBranchId,
     productId: clampString(trf.productId, 64, 'prod'),
     productName: clampString(trf.productName, 100, 'Sweet'),
     batchId: clampString(trf.batchId, 64, 'batch'),
-    mfgDate: clampString(trf.mfgDate, 16, '2026-11-28'),
-    expiryDate: clampString(trf.expiryDate, 16, '2026-12-01'),
+    mfgDate: clampString(trf.mfgDate, 16, today),
+    expiryDate: clampString(trf.expiryDate, 16, shiftIsoDate(today, 3)),
     requestedQtyKg: clampNumber(trf.requestedQtyKg, 0),
     dispatchedQtyKg: clampNumber(trf.dispatchedQtyKg, 0),
     receivedQtyKg: clampNumber(trf.receivedQtyKg, 0),
@@ -328,7 +381,10 @@ export function sanitizeBranchTransferPayload(
 
 export function deserializeBranchTransfer(raw: Record<string, unknown>): BranchTransfer {
   const trf = { ...raw } as Record<string, unknown>;
-  const label = typeof trf.createdAtLabel === 'string' ? trf.createdAtLabel : '2026-11-28 09:00';
+  const label =
+    typeof trf.createdAtLabel === 'string'
+      ? trf.createdAtLabel
+      : `${getTodayIsoDate()} 09:00`;
   return {
     id: String(trf.id ?? ''),
     createdAt: label,
@@ -357,20 +413,25 @@ export function sanitizeSalesInvoicePayload(
   createdByUid: string,
   meta: BaseDocMeta
 ): Record<string, unknown> {
+  const today = getTodayIsoDate();
   return stripUndefined({
     id: sanitizeId(sale.id, 64),
-    timestamp: clampString(sale.timestamp, 32, '2026-11-28 10:00'),
+    timestamp: clampString(sale.timestamp, 32, `${today} 10:00`),
     branchId: sale.branchId,
     channel: sale.channel,
+    customerId: sale.customerId ? clampString(sale.customerId, 64) : undefined,
     customerName: clampString(sale.customerName, 100, 'Walk-in Customer'),
     customerPhone: sale.customerPhone ? clampString(sale.customerPhone, 32) : undefined,
     campaignId: sale.campaignId ? clampString(sale.campaignId, 64) : undefined,
+    taxScheme: sale.taxScheme ?? 'REGULAR_5_PCT',
     items: sale.items.slice(0, 50),
     subtotalINR: clampNumber(sale.subtotalINR, 0),
     discountINR: clampNumber(sale.discountINR, 0),
     gstINR: clampNumber(sale.gstINR, 0),
     deliveryAndPackagingExtraINR: clampNumber(sale.deliveryAndPackagingExtraINR, 0),
     totalINR: clampNumber(sale.totalINR, 0),
+    paidINR: sale.paidINR !== undefined ? clampNumber(sale.paidINR, 0) : undefined,
+    udhaarDueINR: sale.udhaarDueINR !== undefined ? clampNumber(sale.udhaarDueINR, 0) : undefined,
     paymentMethod: sale.paymentMethod,
     cashier: clampString(sale.cashier, 80, 'Cashier'),
     createdByUid: sanitizeId(createdByUid, 128),
@@ -379,12 +440,13 @@ export function sanitizeSalesInvoicePayload(
 }
 
 export function sanitizeBulkOrderPayload(order: BulkOrder, meta: BaseDocMeta): Record<string, unknown> {
+  const today = getTodayIsoDate();
   return stripUndefined({
     id: sanitizeId(order.id, 64),
     eventName: clampString(order.eventName, 120, 'Bulk Order'),
     customerName: clampString(order.customerName, 100, 'Customer'),
     branchId: order.branchId,
-    dueDate: clampString(order.dueDate, 16, '2026-11-30'),
+    dueDate: clampString(order.dueDate, 16, shiftIsoDate(today, 3)),
     productId: clampString(order.productId, 64, 'prod'),
     productName: clampString(order.productName, 100, 'Sweet'),
     quantityKg: clampNumber(order.quantityKg, 0.1),
@@ -399,12 +461,13 @@ export function sanitizeCampaignPayload(
   cmp: MarketingCampaign,
   meta: BaseDocMeta
 ): Record<string, unknown> {
+  const today = getTodayIsoDate();
   return stripUndefined({
     id: sanitizeId(cmp.id, 64),
     name: clampString(cmp.name, 120, 'Campaign'),
     channel: cmp.channel,
-    startDate: clampString(cmp.startDate, 16, '2026-11-01'),
-    endDate: clampString(cmp.endDate, 16, '2026-11-30'),
+    startDate: clampString(cmp.startDate, 16, today),
+    endDate: clampString(cmp.endDate, 16, shiftIsoDate(today, 14)),
     status: cmp.status,
     spendINR: clampNumber(cmp.spendINR, 0),
     ordersAttributed: clampNumber(cmp.ordersAttributed, 0),
@@ -426,9 +489,10 @@ export function sanitizeExpensePayload(
   createdByUid: string,
   meta: BaseDocMeta
 ): Record<string, unknown> {
+  const today = getTodayIsoDate();
   return stripUndefined({
     id: sanitizeId(exp.id, 64),
-    date: clampString(exp.date, 16, '2026-11-28'),
+    date: clampString(exp.date, 16, today),
     branchId: exp.branchId,
     category: exp.category,
     description: clampString(exp.description, 240, 'Expense'),
@@ -451,6 +515,10 @@ export function sanitizeCustomerPayload(
     totalOrders: clampNumber(cust.totalOrders, 0),
     lifetimeSpendINR: clampNumber(cust.lifetimeSpendINR, 0),
     loyaltyPoints: clampNumber(cust.loyaltyPoints, 0),
+    udhaarBalanceINR:
+      cust.udhaarBalanceINR !== undefined ? clampNumber(cust.udhaarBalanceINR, 0) : undefined,
+    creditLimitINR:
+      cust.creditLimitINR !== undefined ? clampNumber(cust.creditLimitINR, 0) : undefined,
     favoriteProduct: clampString(cust.favoriteProduct, 100, 'Kaju Katli'),
     preferredBranchId: cust.preferredBranchId,
     ...meta,
@@ -462,10 +530,11 @@ export function sanitizeShiftClosingPayload(
   createdByUid: string,
   meta: BaseDocMeta
 ): Record<string, unknown> {
+  const today = getTodayIsoDate();
   return stripUndefined({
     id: sanitizeId(closing.id, 64),
-    date: clampString(closing.date, 16, '2026-11-28'),
-    closedAt: clampString(closing.closedAt, 32, '2026-11-28 21:00'),
+    date: clampString(closing.date, 16, today),
+    closedAt: clampString(closing.closedAt, 32, `${today} 21:00`),
     branchId: closing.branchId,
     shiftLabel: closing.shiftLabel,
     closedBy: clampString(closing.closedBy, 80, 'Cashier'),
@@ -474,6 +543,10 @@ export function sanitizeShiftClosingPayload(
     expectedUpiINR: clampNumber(closing.expectedUpiINR, 0),
     expectedCardINR: clampNumber(closing.expectedCardINR, 0),
     expectedBankTransferINR: clampNumber(closing.expectedBankTransferINR, 0),
+    expectedUdhaarINR:
+      closing.expectedUdhaarINR !== undefined
+        ? clampNumber(closing.expectedUdhaarINR, 0)
+        : undefined,
     cashExpensesINR: clampNumber(closing.cashExpensesINR, 0),
     expectedDrawerCashINR: clampNumber(closing.expectedDrawerCashINR),
     countedCashINR: clampNumber(closing.countedCashINR, 0),
@@ -487,6 +560,137 @@ export function sanitizeShiftClosingPayload(
     status: closing.status,
     notes: closing.notes ? clampString(closing.notes, 280) : undefined,
     createdByUid: sanitizeId(createdByUid, 128),
+    ...meta,
+  });
+}
+
+export function sanitizeUdhaarTransactionPayload(
+  tx: UdhaarTransaction,
+  createdByUid: string,
+  meta: BaseDocMeta
+): Record<string, unknown> {
+  const today = getTodayIsoDate();
+  return stripUndefined({
+    id: sanitizeId(tx.id, 64),
+    date: clampString(tx.date, 16, today),
+    timestamp: clampString(tx.timestamp, 32, `${today} 10:00`),
+    customerId: sanitizeId(tx.customerId, 64),
+    customerName: clampString(tx.customerName, 100, 'Customer'),
+    customerPhone: clampString(tx.customerPhone, 32, '0000000000'),
+    branchId: tx.branchId,
+    type: tx.type,
+    amountINR: clampNumber(tx.amountINR, 1),
+    paymentMode: tx.paymentMode,
+    invoiceId: tx.invoiceId ? clampString(tx.invoiceId, 64) : undefined,
+    note: clampString(tx.note, 280, ''),
+    actor: clampString(tx.actor, 80, 'Staff'),
+    createdByUid: sanitizeId(createdByUid, 128),
+    ...meta,
+  });
+}
+
+export function sanitizeGwalaPayload(
+  gwala: GwalaProfile,
+  meta: BaseDocMeta
+): Record<string, unknown> {
+  return stripUndefined({
+    id: sanitizeId(gwala.id, 64),
+    name: clampString(gwala.name, 100, 'Gwala'),
+    phone: clampString(gwala.phone, 32, '0000000000'),
+    village: clampString(gwala.village, 100, 'Raipur'),
+    milkType: gwala.milkType,
+    ratePerLitreINR: clampNumber(gwala.ratePerLitreINR, 1, 500),
+    active: Boolean(gwala.active),
+    ...meta,
+  });
+}
+
+export function sanitizeMilkDeliveryPayload(
+  entry: MilkDeliveryEntry,
+  createdByUid: string,
+  meta: BaseDocMeta
+): Record<string, unknown> {
+  const today = getTodayIsoDate();
+  return stripUndefined({
+    id: sanitizeId(entry.id, 64),
+    date: clampString(entry.date, 16, today),
+    shift: entry.shift,
+    gwalaId: sanitizeId(entry.gwalaId, 64),
+    gwalaName: clampString(entry.gwalaName, 100, 'Gwala'),
+    litres: clampNumber(entry.litres, 0.1, 5000),
+    fatPct: clampNumber(entry.fatPct, 1, 15),
+    snfPct: clampNumber(entry.snfPct, 5, 15),
+    ratePerLitreINR: clampNumber(entry.ratePerLitreINR, 1, 500),
+    amountINR: clampNumber(entry.amountINR, 1),
+    branchId: entry.branchId,
+    qualityStatus: entry.qualityStatus,
+    note: entry.note ? clampString(entry.note, 240) : undefined,
+    createdByUid: sanitizeId(createdByUid, 128),
+    ...meta,
+  });
+}
+
+export function sanitizeGwalaPayoutPayload(
+  payout: GwalaPayoutEntry,
+  createdByUid: string,
+  meta: BaseDocMeta
+): Record<string, unknown> {
+  const today = getTodayIsoDate();
+  return stripUndefined({
+    id: sanitizeId(payout.id, 64),
+    date: clampString(payout.date, 16, today),
+    gwalaId: sanitizeId(payout.gwalaId, 64),
+    gwalaName: clampString(payout.gwalaName, 100, 'Gwala'),
+    amountINR: clampNumber(payout.amountINR, 1),
+    paymentMode: payout.paymentMode,
+    note: payout.note ? clampString(payout.note, 240) : undefined,
+    actor: clampString(payout.actor, 80, 'Owner'),
+    createdByUid: sanitizeId(createdByUid, 128),
+    ...meta,
+  });
+}
+
+export function sanitizeStorefrontOrderPayload(
+  order: StorefrontOrder,
+  meta?: BaseDocMeta
+): Record<string, unknown> {
+  const today = getTodayIsoDate();
+  return stripUndefined({
+    id: sanitizeId(order.id, 64),
+    orderCode: clampString(order.orderCode, 32, order.id),
+    createdAtLabel: clampString(order.createdAt, 32, `${today} 10:00`),
+    type: order.type,
+    customerName: clampString(order.customerName, 100, 'Customer'),
+    customerPhone: clampString(order.customerPhone, 32, '0000000000'),
+    deliveryDate: clampString(order.deliveryDate, 16, shiftIsoDate(today, 1)),
+    branchId: order.branchId,
+    itemsSummary: clampString(order.itemsSummary, 400, 'Mithai Order'),
+    estimatedTotalINR: clampNumber(order.estimatedTotalINR, 0),
+    giftBoxType: order.giftBoxType ? clampString(order.giftBoxType, 64) : undefined,
+    guestCount: order.guestCount !== undefined ? clampNumber(order.guestCount, 1, 20000) : undefined,
+    status: order.status,
+    note: order.note ? clampString(order.note, 320) : undefined,
+    ...(meta ?? {}),
+  });
+}
+
+export function sanitizeStaffInvitePayload(
+  invite: StaffInviteRecord,
+  meta: BaseDocMeta
+): Record<string, unknown> {
+  const cleanEmail = normalizeInviteEmail(invite.email);
+  const id = emailToInviteId(cleanEmail);
+  return stripUndefined({
+    id,
+    email: clampString(cleanEmail, 160),
+    displayName: clampString(invite.displayName, 100, cleanEmail.split('@')[0] || 'Staff'),
+    role: invite.role,
+    branchId: invite.branchId,
+    phone: invite.phone ? clampString(invite.phone, 32) : undefined,
+    status: invite.status,
+    acceptedUid: invite.acceptedUid ? sanitizeId(invite.acceptedUid, 128) : undefined,
+    invitedAt: clampString(invite.invitedAt, 32, getTodayIsoDate()),
+    invitedBy: clampString(invite.invitedBy, 100, 'Shop Owner'),
     ...meta,
   });
 }

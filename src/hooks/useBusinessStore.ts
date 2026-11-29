@@ -3,54 +3,69 @@ import {
   calculateShiftReconciliation,
   computeExpectedBranchShiftTotals,
 } from '../engine/accountingExport';
-import type { StaffRole } from '../engine/firestoreValidation';
+import { getTodayIsoDate } from '../engine/dateUtils';
+import {
+  emailToInviteId,
+  normalizeInviteEmail,
+  type StaffRole,
+} from '../engine/firestoreValidation';
 import { addDays, analyzeBatchVariance, calculateStandardRecipeCost } from '../engine/ledger';
 import { bumpRecipeVersion } from '../engine/productionControl';
-import { INITIAL_BUSINESS_STATE } from '../engine/seedData';
+import { buildInitialBusinessState } from '../engine/seedData';
+import { calculateInvoiceTax, generateBranchIdFromName } from '../engine/shopOperations';
+import {
+  buildClearedGoLiveState,
+  formatInvoiceId,
+  sanitizeInvoicePrefix,
+  type GoLiveClearOptions,
+} from '../engine/shopSetup';
 import type {
   BatchReviewStatus,
   BatchStageMeasurement,
+  Branch,
   BranchId,
   BranchTransfer,
   BulkOrder,
   BusinessState,
+  CustomerProfile,
   ExpenseRecord,
+  GwalaPayoutEntry,
+  GwalaProfile,
   MarketingCampaign,
+  MilkDeliveryEntry,
   PaymentMethod,
   Product,
   ProductionBatch,
+  RawMaterial,
   Recipe,
   SaleLineItem,
   SalesChannel,
   SalesInvoice,
   ShiftClosingLabel,
   ShiftClosingRecord,
+  StaffInviteRecord,
   StockLedgerEntry,
+  StorefrontOrder,
+  Supplier,
+  TaxScheme,
   ThemeMode,
+  UdhaarTransaction,
 } from '../engine/types';
-import {
-  cloudAddBulkOrder,
-  cloudAddCampaign,
-  cloudAddExpense,
-  cloudConfirmTransferReceipt,
-  cloudCreateProductAndRecipe,
-  cloudCreateTransfer,
-  cloudDispatchTransfer,
-  cloudRecordLedgerEntry,
-  cloudRecordProductionBatch,
-  cloudRecordPurchaseGRN,
-  cloudRecordSale,
-  cloudRecordShiftClosing,
-  cloudResetShopToSeed,
-  cloudReviewProductionBatch,
-  cloudToggleRecipeLock,
-  cloudUpdateBulkOrderStatus,
-  cloudUpdateRecipe,
-  subscribeToShopState,
-  type ShopAuthContext,
+import type {
+  ShopAuthContext,
+  ShopProfileUpdatePayload,
 } from '../lib/firestoreRepo';
 
-const STORAGE_KEY = 'mithaimatrics_erp_state_v1';
+type FirestoreRepoModule = typeof import('../lib/firestoreRepo');
+let firestoreRepoPromise: Promise<FirestoreRepoModule> | null = null;
+function loadFirestoreRepo(): Promise<FirestoreRepoModule> {
+  if (!firestoreRepoPromise) {
+    firestoreRepoPromise = import('../lib/firestoreRepo');
+  }
+  return firestoreRepoPromise;
+}
+
+const STORAGE_KEY = 'mithaimatrics_erp_state_v2';
 const THEME_KEY = 'mithaimatrics_theme_v1';
 
 export interface CloudSyncOptions {
@@ -61,12 +76,14 @@ export interface CloudSyncOptions {
 }
 
 function loadInitialState(): BusinessState {
+  const liveToday = getTodayIsoDate();
+  const freshSeed = buildInitialBusinessState(liveToday);
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as BusinessState;
       if (parsed && Array.isArray(parsed.ledger) && Array.isArray(parsed.products)) {
-        const seedRecipeMap = new Map(INITIAL_BUSINESS_STATE.recipes.map((r) => [r.id, r]));
+        const seedRecipeMap = new Map(freshSeed.recipes.map((r) => [r.id, r]));
         const hydratedRecipes = parsed.recipes.map((r) => {
           const seed = seedRecipeMap.get(r.id);
           if (!seed) return r;
@@ -80,25 +97,37 @@ function loadInitialState(): BusinessState {
           };
         });
         return {
+          ...freshSeed,
           ...parsed,
+          todayDate: liveToday, // Always move forward with the real calendar date!
           recipes: hydratedRecipes,
+          taxScheme: parsed.taxScheme ?? freshSeed.taxScheme,
+          compositionTaxRatePct: parsed.compositionTaxRatePct ?? freshSeed.compositionTaxRatePct,
+          udhaarLedger: Array.isArray(parsed.udhaarLedger) ? parsed.udhaarLedger : freshSeed.udhaarLedger,
+          gwalas: Array.isArray(parsed.gwalas) ? parsed.gwalas : freshSeed.gwalas,
+          milkRegister: Array.isArray(parsed.milkRegister) ? parsed.milkRegister : freshSeed.milkRegister,
+          gwalaPayouts: Array.isArray(parsed.gwalaPayouts) ? parsed.gwalaPayouts : freshSeed.gwalaPayouts,
+          storefrontOrders: Array.isArray(parsed.storefrontOrders)
+            ? parsed.storefrontOrders
+            : freshSeed.storefrontOrders,
           shiftClosings: Array.isArray(parsed.shiftClosings)
             ? parsed.shiftClosings
-            : INITIAL_BUSINESS_STATE.shiftClosings,
+            : freshSeed.shiftClosings,
         };
       }
     }
   } catch {
-    // Fallback to deterministic seed data
+    // Fallback to live-date seed data
   }
-  return INITIAL_BUSINESS_STATE;
+  return freshSeed;
 }
 
-function nowTimestamp(todayDate: string): string {
+function nowTimestamp(todayDate?: string): string {
   const now = new Date();
+  const datePart = todayDate || getTodayIsoDate(now);
   const hh = String(now.getHours()).padStart(2, '0');
   const mm = String(now.getMinutes()).padStart(2, '0');
-  return `${todayDate} ${hh}:${mm}`;
+  return `${datePart} ${hh}:${mm}`;
 }
 
 export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
@@ -122,11 +151,13 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
   const stateRef = useRef(state);
   stateRef.current = state;
 
-  const runCloudWrite = useCallback((task: () => Promise<void>) => {
-    task().catch((err) => {
-      const msg = err instanceof Error ? err.message : 'Cloud sync write failed.';
-      onSyncErrorRef.current?.(msg);
-    });
+  const runCloudWrite = useCallback((task: (repo: FirestoreRepoModule) => Promise<void>) => {
+    loadFirestoreRepo()
+      .then((repo) => task(repo))
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : 'Cloud sync write failed.';
+        onSyncErrorRef.current?.(msg);
+      });
   }, []);
 
   useEffect(() => {
@@ -155,27 +186,42 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
 
   useEffect(() => {
     if (!actorUid || !role) return;
-    const unsub = subscribeToShopState(
-      actorUid,
-      role,
-      isBootstrappedOwner,
-      (partial) => {
-        setState((prev) => ({
-          ...prev,
-          ...partial,
-        }));
-      }
-    );
-    return () => unsub();
+    let cancelled = false;
+    let unsub: (() => void) | null = null;
+    loadFirestoreRepo()
+      .then((repo) => {
+        if (cancelled) return;
+        unsub = repo.subscribeToShopState(
+          actorUid,
+          role,
+          isBootstrappedOwner,
+          (partial) => {
+            setState((prev) => ({
+              ...prev,
+              ...partial,
+            }));
+          }
+        );
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          const msg = err instanceof Error ? err.message : 'Cloud subscription failed.';
+          onSyncErrorRef.current?.(msg);
+        }
+      });
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
   }, [actorUid, role, isBootstrappedOwner]);
 
   const resetDemoData = useCallback(() => {
     const ctx = cloudCtxRef.current;
     if (ctx) {
-      runCloudWrite(() => cloudResetShopToSeed(ctx.ownerUid));
+      runCloudWrite((repo) => repo.cloudResetShopToSeed(ctx.ownerUid));
       return;
     }
-    setState(INITIAL_BUSINESS_STATE);
+    setState(buildInitialBusinessState(getTodayIsoDate()));
     try {
       localStorage.removeItem(STORAGE_KEY);
     } catch {
@@ -184,50 +230,86 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
   }, [runCloudWrite]);
 
   /**
-   * 1. Record POS Sale -> appends SALE ledger movements & creates SalesInvoice
+   * 1. Record POS Sale -> supports per-piece & kg units, Composition vs Regular 5% GST,
+   *    and automatic Udhaar credit ledger posting when paymentMethod === 'UDHAAR'.
    */
   const recordSale = useCallback(
     (params: {
       branchId: BranchId;
       channel: SalesChannel;
+      customerId?: string;
       customerName: string;
       customerPhone?: string;
       paymentMethod: PaymentMethod;
+      taxScheme?: TaxScheme;
       cashier: string;
       deliveryAndPackagingExtraINR: number;
       items: SaleLineItem[];
     }) => {
       const prev = stateRef.current;
-      const invNum = 408 + prev.sales.length;
-      const invoiceId = `INV-2026-${invNum}`;
-      const ts = nowTimestamp(prev.todayDate);
+      const liveToday = getTodayIsoDate();
+      const currentInvSeq = Math.max(
+        1,
+        Math.floor(prev.nextInvoiceNumber ?? 408 + prev.sales.length)
+      );
+      const nextInvSeq = currentInvSeq + 1;
+      const invoiceId = formatInvoiceId(prev.invoicePrefix, currentInvSeq, liveToday);
+      const ts = nowTimestamp(liveToday);
 
+      // Compute gross subtotal & discount using each item's billed quantity (pcs or kg)
       const subtotalINR = Math.round(
-        params.items.reduce((s, i) => s + i.quantityKg * i.unitPriceINR, 0)
+        params.items.reduce((s, i) => {
+          const billedQty = i.saleUnit === 'pcs' ? (i.billedQty ?? 1) : i.quantityKg;
+          return s + billedQty * i.unitPriceINR;
+        }, 0)
       );
       const discountINR = Math.round(
-        params.items.reduce(
-          (s, i) => s + i.quantityKg * i.unitPriceINR * (i.discountPct / 100),
-          0
-        )
+        params.items.reduce((s, i) => {
+          const billedQty = i.saleUnit === 'pcs' ? (i.billedQty ?? 1) : i.quantityKg;
+          return s + billedQty * i.unitPriceINR * (i.discountPct / 100);
+        }, 0)
       );
-      const taxable = subtotalINR - discountINR;
-      const gstINR = Math.round(taxable * 0.05);
-      const totalINR = taxable + gstINR;
+
+      const appliedTaxScheme = params.taxScheme ?? prev.taxScheme ?? 'REGULAR_5_PCT';
+      const taxCalc = calculateInvoiceTax({
+        subtotalINR,
+        discountINR,
+        taxScheme: appliedTaxScheme,
+        compositionRatePct: prev.compositionTaxRatePct,
+      });
+
+      const isUdhaar = params.paymentMethod === 'UDHAAR';
+      const cleanCustomerName = params.customerName.trim() || 'Walk-in Customer';
+      const cleanPhone = params.customerPhone?.trim() || undefined;
+
+      // Resolve or create customer ID for Udhaar tracking
+      const matchedCustomer = prev.customers.find(
+        (c) =>
+          (params.customerId && c.id === params.customerId) ||
+          (cleanPhone && c.phone.replace(/\D/g, '') === cleanPhone.replace(/\D/g, '')) ||
+          c.name.toLowerCase() === cleanCustomerName.toLowerCase()
+      );
+      const resolvedCustomerId =
+        matchedCustomer?.id ??
+        (isUdhaar ? `cust-${Date.now().toString().slice(-6)}` : undefined);
 
       const invoice: SalesInvoice = {
         id: invoiceId,
         timestamp: ts,
         branchId: params.branchId,
         channel: params.channel,
-        customerName: params.customerName.trim() || 'Walk-in Customer',
-        customerPhone: params.customerPhone?.trim() || undefined,
+        customerId: resolvedCustomerId,
+        customerName: cleanCustomerName,
+        customerPhone: cleanPhone ?? matchedCustomer?.phone,
+        taxScheme: appliedTaxScheme,
         items: params.items,
         subtotalINR,
         discountINR,
-        gstINR,
+        gstINR: taxCalc.gstINR,
         deliveryAndPackagingExtraINR: params.deliveryAndPackagingExtraINR,
-        totalINR,
+        totalINR: taxCalc.totalPayableByCustomerINR,
+        paidINR: isUdhaar ? 0 : taxCalc.totalPayableByCustomerINR,
+        udhaarDueINR: isUdhaar ? taxCalc.totalPayableByCustomerINR : 0,
         paymentMethod: params.paymentMethod,
         cashier: params.cashier,
       };
@@ -250,18 +332,74 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
         batchId: item.batchId,
         referenceId: invoiceId,
         actor: params.cashier,
-        note: `${params.channel} sale to ${invoice.customerName}`,
+        note: `${params.channel} ${item.saleUnit === 'pcs' ? `${item.billedQty} pcs` : `${item.quantityKg} kg`} sale to ${invoice.customerName}${isUdhaar ? ' (UDHAAR)' : ''}`,
       }));
 
-      setState((cur) => ({
-        ...cur,
-        sales: [invoice, ...cur.sales],
-        ledger: [...newLedgerEntries, ...cur.ledger],
-      }));
+      let udhaarEntry: UdhaarTransaction | undefined;
+      if (isUdhaar && resolvedCustomerId) {
+        udhaarEntry = {
+          id: `UDH-${nowMs}`,
+          date: liveToday,
+          timestamp: ts,
+          customerId: resolvedCustomerId,
+          customerName: cleanCustomerName,
+          customerPhone: cleanPhone ?? matchedCustomer?.phone ?? 'Not provided',
+          branchId: params.branchId,
+          type: 'CREDIT_BILL',
+          amountINR: invoice.totalINR,
+          invoiceId,
+          note: `POS Udhaar Bill ${invoiceId} (${params.items.length} item${params.items.length > 1 ? 's' : ''})`,
+          actor: params.cashier,
+        };
+      }
+
+      setState((cur) => {
+        let nextCustomers = cur.customers;
+        if (isUdhaar && resolvedCustomerId) {
+          if (matchedCustomer) {
+            nextCustomers = cur.customers.map((c) =>
+              c.id === resolvedCustomerId
+                ? {
+                    ...c,
+                    totalOrders: c.totalOrders + 1,
+                    lifetimeSpendINR: c.lifetimeSpendINR + invoice.totalINR,
+                    udhaarBalanceINR: (c.udhaarBalanceINR ?? 0) + invoice.totalINR,
+                  }
+                : c
+            );
+          } else {
+            const newCustomer: CustomerProfile = {
+              id: resolvedCustomerId,
+              name: cleanCustomerName,
+              phone: cleanPhone ?? 'Not provided',
+              segment: 'LOYAL_REGULAR',
+              totalOrders: 1,
+              lifetimeSpendINR: invoice.totalINR,
+              loyaltyPoints: Math.round(invoice.totalINR / 100),
+              udhaarBalanceINR: invoice.totalINR,
+              creditLimitINR: 10000,
+              favoriteProduct: params.items[0]?.productName ?? 'Assorted Mithai',
+              preferredBranchId: params.branchId,
+            };
+            nextCustomers = [newCustomer, ...cur.customers];
+          }
+        }
+        return {
+          ...cur,
+          todayDate: liveToday,
+          nextInvoiceNumber: nextInvSeq,
+          sales: [invoice, ...cur.sales],
+          ledger: [...newLedgerEntries, ...cur.ledger],
+          customers: nextCustomers,
+          udhaarLedger: udhaarEntry ? [udhaarEntry, ...cur.udhaarLedger] : cur.udhaarLedger,
+        };
+      });
 
       const ctx = cloudCtxRef.current;
       if (ctx) {
-        runCloudWrite(() => cloudRecordSale(ctx, invoice, newLedgerEntries));
+        runCloudWrite((repo) =>
+          repo.cloudRecordSale(ctx, invoice, newLedgerEntries, udhaarEntry, nextInvSeq)
+        );
       }
       return invoiceId;
     },
@@ -438,8 +576,8 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
 
       const ctx = cloudCtxRef.current;
       if (ctx) {
-        runCloudWrite(() =>
-          cloudRecordProductionBatch(ctx, batch, [outputEntry, ...consumptionEntries])
+        runCloudWrite((repo) =>
+          repo.cloudRecordProductionBatch(ctx, batch, [outputEntry, ...consumptionEntries])
         );
       }
       return batchId;
@@ -470,8 +608,8 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
         ),
       }));
       if (cloudCtxRef.current) {
-        runCloudWrite(() =>
-          cloudReviewProductionBatch(batchId, reviewStatus, cleanName, cleanNote)
+        runCloudWrite((repo) =>
+          repo.cloudReviewProductionBatch(batchId, reviewStatus, cleanName, cleanNote)
         );
       }
     },
@@ -521,7 +659,7 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
 
       const ctx = cloudCtxRef.current;
       if (ctx) {
-        runCloudWrite(() => cloudRecordPurchaseGRN(ctx, rm.id, params.unitCostINR, entry));
+        runCloudWrite((repo) => repo.cloudRecordPurchaseGRN(ctx, rm.id, params.unitCostINR, entry));
       }
     },
     [runCloudWrite]
@@ -571,7 +709,7 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
 
       const ctx = cloudCtxRef.current;
       if (ctx) {
-        runCloudWrite(() => cloudRecordLedgerEntry(ctx, entry));
+        runCloudWrite((repo) => repo.cloudRecordLedgerEntry(ctx, entry));
       }
     },
     [runCloudWrite]
@@ -621,7 +759,7 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
 
       const ctx = cloudCtxRef.current;
       if (ctx) {
-        runCloudWrite(() => cloudCreateTransfer(ctx, trf));
+        runCloudWrite((repo) => repo.cloudCreateTransfer(ctx, trf));
       }
     },
     [runCloudWrite]
@@ -672,8 +810,8 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
 
       const ctx = cloudCtxRef.current;
       if (ctx) {
-        runCloudWrite(() =>
-          cloudDispatchTransfer(ctx, transferId, dispatchedQtyKg, approvedBy, outEntry)
+        runCloudWrite((repo) =>
+          repo.cloudDispatchTransfer(ctx, transferId, dispatchedQtyKg, approvedBy, outEntry)
         );
       }
     },
@@ -759,8 +897,8 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
 
       const ctx = cloudCtxRef.current;
       if (ctx) {
-        runCloudWrite(() =>
-          cloudConfirmTransferReceipt(
+        runCloudWrite((repo) =>
+          repo.cloudConfirmTransferReceipt(
             ctx,
             transferId,
             {
@@ -809,7 +947,7 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
       }));
 
       if (cloudCtxRef.current) {
-        runCloudWrite(() => cloudUpdateRecipe(versionedRecipe));
+        runCloudWrite((repo) => repo.cloudUpdateRecipe(versionedRecipe));
       }
     },
     [runCloudWrite]
@@ -825,7 +963,7 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
         recipes: cur.recipes.map((r) => (r.id === recipeId ? { ...r, locked: nextLocked } : r)),
       }));
       if (cloudCtxRef.current) {
-        runCloudWrite(() => cloudToggleRecipeLock(recipeId, nextLocked));
+        runCloudWrite((repo) => repo.cloudToggleRecipeLock(recipeId, nextLocked));
       }
     },
     [runCloudWrite]
@@ -857,7 +995,7 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
 
       const ctx = cloudCtxRef.current;
       if (ctx) {
-        runCloudWrite(() => cloudCreateProductAndRecipe(ctx, newProduct, newRecipe));
+        runCloudWrite((repo) => repo.cloudCreateProductAndRecipe(ctx, newProduct, newRecipe));
       }
       return productId;
     },
@@ -879,7 +1017,7 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
       }));
       const ctx = cloudCtxRef.current;
       if (ctx) {
-        runCloudWrite(() => cloudAddCampaign(ctx, newCampaign));
+        runCloudWrite((repo) => repo.cloudAddCampaign(ctx, newCampaign));
       }
     },
     [runCloudWrite]
@@ -900,7 +1038,7 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
       }));
       const ctx = cloudCtxRef.current;
       if (ctx) {
-        runCloudWrite(() => cloudAddExpense(ctx, newExpense));
+        runCloudWrite((repo) => repo.cloudAddExpense(ctx, newExpense));
       }
     },
     [runCloudWrite]
@@ -948,7 +1086,7 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
 
       const ctx = cloudCtxRef.current;
       if (ctx) {
-        runCloudWrite(() => cloudAddBulkOrder(ctx, newOrder));
+        runCloudWrite((repo) => repo.cloudAddBulkOrder(ctx, newOrder));
       }
       return orderId;
     },
@@ -964,7 +1102,7 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
         ),
       }));
       if (cloudCtxRef.current) {
-        runCloudWrite(() => cloudUpdateBulkOrderStatus(orderId, status));
+        runCloudWrite((repo) => repo.cloudUpdateBulkOrderStatus(orderId, status));
       }
     },
     [runCloudWrite]
@@ -1038,9 +1176,731 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
 
       const ctx = cloudCtxRef.current;
       if (ctx) {
-        runCloudWrite(() => cloudRecordShiftClosing(ctx, closing));
+        runCloudWrite((repo) => repo.cloudRecordShiftClosing(ctx, closing));
       }
       return closing;
+    },
+    [runCloudWrite]
+  );
+
+  /**
+   * 11. Toggle GST Scheme (Regular 5% GST vs Composition Scheme 0% Bill of Supply)
+   */
+  const setTaxScheme = useCallback(
+    (taxScheme: TaxScheme, compositionTaxRatePct = 1) => {
+      setState((cur) => ({
+        ...cur,
+        taxScheme,
+        compositionTaxRatePct,
+      }));
+      if (cloudCtxRef.current) {
+        runCloudWrite((repo) => repo.cloudUpdateTaxScheme(taxScheme, compositionTaxRatePct));
+      }
+    },
+    [runCloudWrite]
+  );
+
+  /**
+   * 12. Add New Retail Branch Dynamically (no hardcoded 3-branch limit!)
+   */
+  const addBranch = useCallback(
+    (params: {
+      code: string;
+      name: string;
+      location: string;
+      type: Branch['type'];
+      manager: string;
+      dailyOverheadINR: number;
+      monthlyRentINR: number;
+    }): Branch => {
+      const prev = stateRef.current;
+      const newId = generateBranchIdFromName(params.name, prev.branches);
+      const newBranch: Branch = {
+        id: newId,
+        code: params.code.trim().toUpperCase() || `BR-${prev.branches.length + 1}`,
+        name: params.name.trim(),
+        location: params.location.trim() || 'Raipur, CG',
+        type: params.type,
+        manager: params.manager.trim() || 'Branch Manager',
+        dailyOverheadINR: Math.max(0, Math.round(params.dailyOverheadINR)),
+        monthlyRentINR: Math.max(0, Math.round(params.monthlyRentINR)),
+      };
+      setState((cur) => ({
+        ...cur,
+        branches: [...cur.branches, newBranch],
+      }));
+      const ctx = cloudCtxRef.current;
+      if (ctx) {
+        runCloudWrite((repo) => repo.cloudAddBranch(ctx, newBranch));
+      }
+      return newBranch;
+    },
+    [runCloudWrite]
+  );
+
+  /**
+   * 13. Record Customer Udhaar (Credit) Payment / Settlement
+   */
+  const recordUdhaarPayment = useCallback(
+    (params: {
+      customerId: string;
+      customerName: string;
+      customerPhone: string;
+      branchId: BranchId;
+      amountINR: number;
+      paymentMode: Exclude<PaymentMethod, 'UDHAAR'>;
+      note?: string;
+      actor?: string;
+    }) => {
+      if (params.amountINR <= 0) return;
+      const liveToday = getTodayIsoDate();
+      const tx: UdhaarTransaction = {
+        id: `UDH-PAY-${Date.now().toString().slice(-6)}`,
+        date: liveToday,
+        timestamp: nowTimestamp(liveToday),
+        customerId: params.customerId,
+        customerName: params.customerName,
+        customerPhone: params.customerPhone,
+        branchId: params.branchId,
+        type: 'PAYMENT_RECEIVED',
+        amountINR: Math.round(params.amountINR),
+        paymentMode: params.paymentMode,
+        note: params.note?.trim() || `Udhaar settled via ${params.paymentMode}`,
+        actor: params.actor?.trim() || 'Counter Manager',
+      };
+      setState((cur) => ({
+        ...cur,
+        udhaarLedger: [tx, ...cur.udhaarLedger],
+        customers: cur.customers.map((c) =>
+          c.id === params.customerId
+            ? { ...c, udhaarBalanceINR: Math.max(0, (c.udhaarBalanceINR ?? 0) - tx.amountINR) }
+            : c
+        ),
+      }));
+      const ctx = cloudCtxRef.current;
+      if (ctx) {
+        runCloudWrite((repo) => repo.cloudRecordUdhaarTransaction(ctx, tx));
+      }
+    },
+    [runCloudWrite]
+  );
+
+  /**
+   * 14. Daily Milk Register & Gwala (Milkman) Payout Ledger
+   */
+  const addGwala = useCallback(
+    (params: Omit<GwalaProfile, 'id'>) => {
+      const gwala: GwalaProfile = {
+        ...params,
+        id: `GW-${Date.now().toString().slice(-5)}`,
+        name: params.name.trim(),
+        phone: params.phone.trim(),
+        village: params.village.trim() || 'Raipur Rural',
+        ratePerLitreINR: Math.max(1, Math.round(params.ratePerLitreINR)),
+      };
+      setState((cur) => ({
+        ...cur,
+        gwalas: [...cur.gwalas, gwala],
+      }));
+      const ctx = cloudCtxRef.current;
+      if (ctx) {
+        runCloudWrite((repo) => repo.cloudAddGwala(ctx, gwala));
+      }
+      return gwala;
+    },
+    [runCloudWrite]
+  );
+
+  const recordMilkDelivery = useCallback(
+    (params: {
+      gwalaId: string;
+      shift: 'MORNING' | 'EVENING';
+      litres: number;
+      fatPct: number;
+      snfPct: number;
+      ratePerLitreINR?: number;
+      branchId?: BranchId;
+      note?: string;
+    }) => {
+      const prev = stateRef.current;
+      const gwala = prev.gwalas.find((g) => g.id === params.gwalaId);
+      if (!gwala || params.litres <= 0) return;
+
+      const liveToday = getTodayIsoDate();
+      const rate = params.ratePerLitreINR ?? gwala.ratePerLitreINR;
+      const amountINR = Math.round(params.litres * rate);
+      const qualityStatus: MilkDeliveryEntry['qualityStatus'] =
+        (gwala.milkType === 'BUFFALO' && params.fatPct < 5.8) ||
+        (gwala.milkType === 'COW' && params.fatPct < 3.5)
+          ? 'LOW_FAT_DEDUCTION'
+          : 'ACCEPTED';
+
+      const entryId = `MLK-${Date.now().toString().slice(-6)}`;
+      const delivery: MilkDeliveryEntry = {
+        id: entryId,
+        date: liveToday,
+        shift: params.shift,
+        gwalaId: gwala.id,
+        gwalaName: gwala.name,
+        litres: Math.round(params.litres * 10) / 10,
+        fatPct: Math.round(params.fatPct * 10) / 10,
+        snfPct: Math.round(params.snfPct * 10) / 10,
+        ratePerLitreINR: rate,
+        amountINR,
+        branchId: params.branchId ?? 'MAIN',
+        qualityStatus,
+        note: params.note?.trim() || undefined,
+      };
+
+      // Automatically post raw milk receipt into central stock ledger
+      const ledgerEntry: StockLedgerEntry = {
+        id: `LED-${Date.now()}-MLK`,
+        timestamp: nowTimestamp(liveToday),
+        type: 'PURCHASE_RECEIPT',
+        itemKind: 'RAW_MATERIAL',
+        itemId: 'rm-milk',
+        itemName: 'Full Cream Buffalo Milk',
+        branchId: delivery.branchId,
+        quantityDelta: delivery.litres,
+        unit: 'L',
+        unitCostINR: rate,
+        referenceId: entryId,
+        actor: gwala.name,
+        note: `${params.shift} milk register (${delivery.litres} L @ ${delivery.fatPct}% fat) from ${gwala.name}`,
+      };
+
+      setState((cur) => ({
+        ...cur,
+        todayDate: liveToday,
+        milkRegister: [delivery, ...cur.milkRegister],
+        ledger: [ledgerEntry, ...cur.ledger],
+      }));
+
+      const ctx = cloudCtxRef.current;
+      if (ctx) {
+        runCloudWrite((repo) => repo.cloudRecordMilkDelivery(ctx, delivery, ledgerEntry));
+      }
+    },
+    [runCloudWrite]
+  );
+
+  const recordGwalaPayout = useCallback(
+    (params: {
+      gwalaId: string;
+      amountINR: number;
+      paymentMode: Exclude<PaymentMethod, 'UDHAAR'>;
+      note?: string;
+      actor?: string;
+    }) => {
+      const prev = stateRef.current;
+      const gwala = prev.gwalas.find((g) => g.id === params.gwalaId);
+      if (!gwala || params.amountINR <= 0) return;
+
+      const liveToday = getTodayIsoDate();
+      const payout: GwalaPayoutEntry = {
+        id: `GPAY-${Date.now().toString().slice(-6)}`,
+        date: liveToday,
+        gwalaId: gwala.id,
+        gwalaName: gwala.name,
+        amountINR: Math.round(params.amountINR),
+        paymentMode: params.paymentMode,
+        note: params.note?.trim() || `Milk hisaab payment to ${gwala.name}`,
+        actor: params.actor?.trim() || 'Shop Owner',
+      };
+
+      setState((cur) => ({
+        ...cur,
+        gwalaPayouts: [payout, ...cur.gwalaPayouts],
+      }));
+
+      const ctx = cloudCtxRef.current;
+      if (ctx) {
+        runCloudWrite((repo) => repo.cloudRecordGwalaPayout(ctx, payout));
+      }
+    },
+    [runCloudWrite]
+  );
+
+  /**
+   * 15. Public Customer Website Orders, Gift Box Hampers & Wedding Enquiries
+   */
+  const submitStorefrontOrder = useCallback(
+    (params: {
+      type: StorefrontOrder['type'];
+      customerName: string;
+      customerPhone: string;
+      deliveryDate: string;
+      branchId: BranchId;
+      itemsSummary: string;
+      estimatedTotalINR: number;
+      giftBoxType?: string;
+      guestCount?: number;
+      note?: string;
+    }): StorefrontOrder => {
+      const liveToday = getTodayIsoDate();
+      const prefix =
+        params.type === 'WEDDING_ENQUIRY'
+          ? 'WED'
+          : params.type === 'GIFT_BOX'
+            ? 'GFT'
+            : 'WEB';
+      const code = `${prefix}-${505 + stateRef.current.storefrontOrders.length}`;
+      const order: StorefrontOrder = {
+        id: `${code}-${Date.now().toString().slice(-3)}`,
+        orderCode: code,
+        createdAt: nowTimestamp(liveToday),
+        type: params.type,
+        customerName: params.customerName.trim(),
+        customerPhone: params.customerPhone.trim(),
+        deliveryDate: params.deliveryDate || addDays(liveToday, 1),
+        branchId: params.branchId,
+        itemsSummary: params.itemsSummary.trim(),
+        estimatedTotalINR: Math.max(0, Math.round(params.estimatedTotalINR)),
+        giftBoxType: params.giftBoxType,
+        guestCount: params.guestCount,
+        status: 'NEW',
+        note: params.note?.trim() || undefined,
+      };
+
+      setState((cur) => ({
+        ...cur,
+        storefrontOrders: [order, ...cur.storefrontOrders],
+      }));
+
+      // Attempt Firestore write (allowed for public storefront create & signed-in staff)
+      runCloudWrite((repo) => repo.cloudSubmitStorefrontOrder(order, cloudCtxRef.current));
+      return order;
+    },
+    [runCloudWrite]
+  );
+
+  const updateStorefrontOrderStatus = useCallback(
+    (orderId: string, status: StorefrontOrder['status']) => {
+      setState((cur) => ({
+        ...cur,
+        storefrontOrders: cur.storefrontOrders.map((o) =>
+          o.id === orderId ? { ...o, status } : o
+        ),
+      }));
+      if (cloudCtxRef.current) {
+        runCloudWrite((repo) => repo.cloudUpdateStorefrontOrderStatus(orderId, status));
+      }
+    },
+    [runCloudWrite]
+  );
+
+  /**
+   * 16. Real-Shop Go-Live Setup: Shop Profile, Master Data CRUD, Opening Stock & Clear Sample Data
+   */
+  const updateShopProfile = useCallback(
+    (patch: ShopProfileUpdatePayload) => {
+      const normalized: ShopProfileUpdatePayload = {
+        ...patch,
+        firmName: patch.firmName.trim() || 'My Sweet Shop',
+        shopGstin: patch.shopGstin.trim().toUpperCase(),
+        fssaiNo: patch.fssaiNo.trim().replace(/[\s-]+/g, ''),
+        upiVpa: patch.upiVpa.trim().toLowerCase(),
+        shopPhone: patch.shopPhone.trim(),
+        shopAddress: patch.shopAddress.trim(),
+        invoicePrefix: sanitizeInvoicePrefix(patch.invoicePrefix),
+        nextInvoiceNumber: Math.max(1, Math.floor(Number(patch.nextInvoiceNumber) || 1)),
+        compositionTaxRatePct: Math.max(0, Math.min(10, Number(patch.compositionTaxRatePct) || 0)),
+      };
+      setState((cur) => ({
+        ...cur,
+        ...normalized,
+      }));
+      if (cloudCtxRef.current) {
+        runCloudWrite((repo) => repo.cloudUpdateShopProfile(normalized));
+      }
+    },
+    [runCloudWrite]
+  );
+
+  const updateBranch = useCallback(
+    (branch: Branch) => {
+      const cleaned: Branch = {
+        ...branch,
+        code: branch.code.trim().toUpperCase() || branch.id,
+        name: branch.name.trim() || 'Branch',
+        location: branch.location.trim() || 'Main Market',
+        manager: branch.manager.trim() || 'Manager',
+        dailyOverheadINR: Math.max(0, Math.round(branch.dailyOverheadINR || 0)),
+        monthlyRentINR: Math.max(0, Math.round(branch.monthlyRentINR || 0)),
+      };
+      setState((cur) => ({
+        ...cur,
+        branches: cur.branches.map((b) => (b.id === cleaned.id ? cleaned : b)),
+      }));
+      if (cloudCtxRef.current) {
+        runCloudWrite((repo) => repo.cloudUpdateBranch(cleaned));
+      }
+    },
+    [runCloudWrite]
+  );
+
+  const deleteBranch = useCallback(
+    (branchId: BranchId) => {
+      if (stateRef.current.branches.length <= 1) return false;
+      setState((cur) => ({
+        ...cur,
+        branches: cur.branches.filter((b) => b.id !== branchId),
+      }));
+      if (cloudCtxRef.current) {
+        runCloudWrite((repo) => repo.cloudDeleteBranch(branchId));
+      }
+      return true;
+    },
+    [runCloudWrite]
+  );
+
+  const updateProduct = useCallback(
+    (product: Product) => {
+      const cleaned: Product = {
+        ...product,
+        name: product.name.trim() || 'Sweet',
+        hindiName: product.hindiName?.trim() || '',
+        sellingPricePerKg: Math.max(1, Math.round(product.sellingPricePerKg)),
+        pricePerPieceINR:
+          typeof product.pricePerPieceINR === 'number' && product.pricePerPieceINR > 0
+            ? Math.round(product.pricePerPieceINR)
+            : undefined,
+        piecesPerKg:
+          typeof product.piecesPerKg === 'number' && product.piecesPerKg > 0
+            ? Math.round(product.piecesPerKg)
+            : undefined,
+        shelfLifeDays: Math.max(1, Math.round(product.shelfLifeDays || 3)),
+      };
+      setState((cur) => ({
+        ...cur,
+        products: cur.products.map((p) => (p.id === cleaned.id ? cleaned : p)),
+      }));
+      if (cloudCtxRef.current) {
+        runCloudWrite((repo) => repo.cloudUpdateProduct(cleaned));
+      }
+    },
+    [runCloudWrite]
+  );
+
+  const deleteProduct = useCallback(
+    (productId: string) => {
+      const linkedRecipe = stateRef.current.recipes.find((r) => r.productId === productId);
+      setState((cur) => ({
+        ...cur,
+        products: cur.products.filter((p) => p.id !== productId),
+        recipes: cur.recipes.filter((r) => r.productId !== productId),
+      }));
+      if (cloudCtxRef.current) {
+        runCloudWrite((repo) => repo.cloudDeleteProduct(productId, linkedRecipe?.id));
+      }
+    },
+    [runCloudWrite]
+  );
+
+  const addRawMaterial = useCallback(
+    (params: Omit<RawMaterial, 'id'>) => {
+      const id = `rm-${Date.now().toString().slice(-6)}`;
+      const rm: RawMaterial = {
+        ...params,
+        id,
+        sku: params.sku.trim().toUpperCase() || `RM-${Date.now().toString().slice(-4)}`,
+        name: params.name.trim() || 'Raw Material',
+        costPerUnitINR: Math.max(0, Number(params.costPerUnitINR) || 0),
+        reorderLevel: Math.max(0, Number(params.reorderLevel) || 0),
+        safetyBuffer: Math.max(0, Number(params.safetyBuffer) || 0),
+      };
+      setState((cur) => ({
+        ...cur,
+        rawMaterials: [...cur.rawMaterials, rm],
+      }));
+      const ctx = cloudCtxRef.current;
+      if (ctx) {
+        runCloudWrite((repo) => repo.cloudAddRawMaterial(ctx, rm));
+      }
+      return rm;
+    },
+    [runCloudWrite]
+  );
+
+  const updateRawMaterial = useCallback(
+    (rm: RawMaterial) => {
+      const cleaned: RawMaterial = {
+        ...rm,
+        name: rm.name.trim() || 'Raw Material',
+        costPerUnitINR: Math.max(0, Number(rm.costPerUnitINR) || 0),
+        reorderLevel: Math.max(0, Number(rm.reorderLevel) || 0),
+        safetyBuffer: Math.max(0, Number(rm.safetyBuffer) || 0),
+      };
+      setState((cur) => ({
+        ...cur,
+        rawMaterials: cur.rawMaterials.map((item) => (item.id === cleaned.id ? cleaned : item)),
+      }));
+      if (cloudCtxRef.current) {
+        runCloudWrite((repo) => repo.cloudUpdateRawMaterial(cleaned));
+      }
+    },
+    [runCloudWrite]
+  );
+
+  const deleteRawMaterial = useCallback(
+    (rmId: string) => {
+      setState((cur) => ({
+        ...cur,
+        rawMaterials: cur.rawMaterials.filter((item) => item.id !== rmId),
+      }));
+      if (cloudCtxRef.current) {
+        runCloudWrite((repo) => repo.cloudDeleteRawMaterial(rmId));
+      }
+    },
+    [runCloudWrite]
+  );
+
+  const addSupplier = useCallback(
+    (params: Omit<Supplier, 'id'>) => {
+      const sup: Supplier = {
+        ...params,
+        id: `sup-${Date.now().toString().slice(-6)}`,
+        name: params.name.trim() || 'Supplier',
+        city: params.city.trim() || 'Raipur',
+        category: params.category.trim() || 'General',
+        phone: params.phone.trim(),
+        paymentTerms: params.paymentTerms.trim() || '7 Days',
+      };
+      setState((cur) => ({
+        ...cur,
+        suppliers: [...cur.suppliers, sup],
+      }));
+      const ctx = cloudCtxRef.current;
+      if (ctx) {
+        runCloudWrite((repo) => repo.cloudAddSupplier(ctx, sup));
+      }
+      return sup;
+    },
+    [runCloudWrite]
+  );
+
+  const updateSupplier = useCallback(
+    (sup: Supplier) => {
+      const cleaned: Supplier = {
+        ...sup,
+        name: sup.name.trim() || 'Supplier',
+        city: sup.city.trim() || 'Raipur',
+        category: sup.category.trim() || 'General',
+        phone: sup.phone.trim(),
+        paymentTerms: sup.paymentTerms.trim() || '7 Days',
+      };
+      setState((cur) => ({
+        ...cur,
+        suppliers: cur.suppliers.map((item) => (item.id === cleaned.id ? cleaned : item)),
+      }));
+      if (cloudCtxRef.current) {
+        runCloudWrite((repo) => repo.cloudUpdateSupplier(cleaned));
+      }
+    },
+    [runCloudWrite]
+  );
+
+  const deleteSupplier = useCallback(
+    (supId: string) => {
+      setState((cur) => ({
+        ...cur,
+        suppliers: cur.suppliers.filter((item) => item.id !== supId),
+      }));
+      if (cloudCtxRef.current) {
+        runCloudWrite((repo) => repo.cloudDeleteSupplier(supId));
+      }
+    },
+    [runCloudWrite]
+  );
+
+  const updateGwala = useCallback(
+    (gwala: GwalaProfile) => {
+      const cleaned: GwalaProfile = {
+        ...gwala,
+        name: gwala.name.trim() || 'Gwala',
+        phone: gwala.phone.trim(),
+        village: gwala.village.trim() || 'Local',
+        ratePerLitreINR: Math.max(1, Math.round(gwala.ratePerLitreINR || 60)),
+      };
+      setState((cur) => ({
+        ...cur,
+        gwalas: cur.gwalas.map((g) => (g.id === cleaned.id ? cleaned : g)),
+      }));
+      if (cloudCtxRef.current) {
+        runCloudWrite((repo) => repo.cloudUpdateGwala(cleaned));
+      }
+    },
+    [runCloudWrite]
+  );
+
+  const deleteGwala = useCallback(
+    (gwalaId: string) => {
+      setState((cur) => ({
+        ...cur,
+        gwalas: cur.gwalas.filter((g) => g.id !== gwalaId),
+      }));
+      if (cloudCtxRef.current) {
+        runCloudWrite((repo) => repo.cloudDeleteGwala(gwalaId));
+      }
+    },
+    [runCloudWrite]
+  );
+
+  const recordOpeningStock = useCallback(
+    (params: {
+      itemKind: 'RAW_MATERIAL' | 'FINISHED_GOOD';
+      itemId: string;
+      branchId: BranchId;
+      quantity: number;
+      unitCostINR: number;
+      note?: string;
+    }) => {
+      const prev = stateRef.current;
+      if (params.quantity <= 0) return null;
+      const liveToday = getTodayIsoDate();
+      const ts = nowTimestamp(liveToday);
+      const nowMs = Date.now();
+
+      if (params.itemKind === 'RAW_MATERIAL') {
+        const rm = prev.rawMaterials.find((r) => r.id === params.itemId);
+        if (!rm) return null;
+        const entry: StockLedgerEntry = {
+          id: `LED-OPEN-RM-${nowMs}`,
+          timestamp: ts,
+          type: 'PURCHASE_RECEIPT',
+          itemKind: 'RAW_MATERIAL',
+          itemId: rm.id,
+          itemName: rm.name,
+          branchId: params.branchId,
+          quantityDelta: Math.round(params.quantity * 100) / 100,
+          unit: rm.unit,
+          unitCostINR: Math.max(0, Number(params.unitCostINR) || rm.costPerUnitINR),
+          referenceId: `OPEN-RM-${nowMs.toString().slice(-5)}`,
+          actor: 'Shop Owner',
+          note: params.note?.trim() || 'Go-Live Opening Raw Material Stock',
+        };
+        setState((cur) => ({
+          ...cur,
+          todayDate: liveToday,
+          ledger: [entry, ...cur.ledger],
+        }));
+        const ctx = cloudCtxRef.current;
+        if (ctx) {
+          runCloudWrite((repo) => repo.cloudRecordOpeningStock(ctx, entry));
+        }
+        return entry;
+      }
+
+      const product = prev.products.find((p) => p.id === params.itemId);
+      if (!product) return null;
+      const batchId = `OPEN-${product.sku.replace(/[^A-Z0-9]/gi, '').slice(0, 6)}-${nowMs.toString().slice(-4)}`;
+      const entry: StockLedgerEntry = {
+        id: `LED-OPEN-FG-${nowMs}`,
+        timestamp: ts,
+        type: 'PRODUCTION_OUTPUT',
+        itemKind: 'FINISHED_GOOD',
+        itemId: product.id,
+        itemName: product.name,
+        branchId: params.branchId,
+        quantityDelta: Math.round(params.quantity * 100) / 100,
+        unit: 'kg',
+        unitCostINR: Math.max(1, Math.round(params.unitCostINR || product.sellingPricePerKg * 0.55)),
+        batchId,
+        mfgDate: liveToday,
+        expiryDate: addDays(liveToday, product.shelfLifeDays),
+        referenceId: `OPEN-FG-${nowMs.toString().slice(-5)}`,
+        actor: 'Shop Owner',
+        note: params.note?.trim() || 'Go-Live Opening Counter Stock',
+      };
+      setState((cur) => ({
+        ...cur,
+        todayDate: liveToday,
+        ledger: [entry, ...cur.ledger],
+      }));
+      const ctx = cloudCtxRef.current;
+      if (ctx) {
+        runCloudWrite((repo) => repo.cloudRecordOpeningStock(ctx, entry));
+      }
+      return entry;
+    },
+    [runCloudWrite]
+  );
+
+  const clearSampleDataForGoLive = useCallback(
+    (options: GoLiveClearOptions) => {
+      const current = stateRef.current;
+      const liveToday = getTodayIsoDate();
+      const cleared = buildClearedGoLiveState(current, options, liveToday);
+      setState(cleared);
+      if (cloudCtxRef.current) {
+        const primaryBranchId = cleared.branches[0]?.id;
+        runCloudWrite((repo) => repo.cloudClearSampleData(options, primaryBranchId));
+      }
+      return cleared;
+    },
+    [runCloudWrite]
+  );
+
+  const upsertStaffInvite = useCallback(
+    (params: {
+      email: string;
+      displayName: string;
+      role: StaffInviteRecord['role'];
+      branchId: StaffInviteRecord['branchId'];
+      phone?: string;
+      status?: StaffInviteRecord['status'];
+      invitedBy?: string;
+    }): StaffInviteRecord | null => {
+      const cleanEmail = normalizeInviteEmail(params.email);
+      if (!cleanEmail || !cleanEmail.includes('@')) return null;
+      const id = emailToInviteId(cleanEmail);
+      const existingList = stateRef.current.staffDirectory ?? [];
+      const existing = existingList.find((item) => item.id === id || item.email === cleanEmail);
+
+      const record: StaffInviteRecord = {
+        id,
+        email: cleanEmail,
+        displayName: params.displayName.trim() || cleanEmail.split('@')[0] || 'Staff',
+        role: params.role,
+        branchId: params.branchId,
+        phone: params.phone?.trim() || existing?.phone,
+        status: params.status ?? existing?.status ?? 'PENDING',
+        acceptedUid: existing?.acceptedUid,
+        invitedAt: existing?.invitedAt ?? nowTimestamp(stateRef.current.todayDate),
+        invitedBy: params.invitedBy?.trim() || existing?.invitedBy || 'Shop Owner',
+      };
+
+      setState((cur) => {
+        const prevList = cur.staffDirectory ?? [];
+        const hasExisting = prevList.some((item) => item.id === record.id);
+        return {
+          ...cur,
+          staffDirectory: hasExisting
+            ? prevList.map((item) => (item.id === record.id ? record : item))
+            : [record, ...prevList],
+        };
+      });
+
+      const ctx = cloudCtxRef.current;
+      if (ctx) {
+        runCloudWrite((repo) => repo.cloudUpsertStaffInvite(ctx, record));
+      }
+      return record;
+    },
+    [runCloudWrite]
+  );
+
+  const deleteStaffInvite = useCallback(
+    (inviteId: string) => {
+      const existing = (stateRef.current.staffDirectory ?? []).find((s) => s.id === inviteId);
+      setState((cur) => ({
+        ...cur,
+        staffDirectory: (cur.staffDirectory ?? []).filter((s) => s.id !== inviteId),
+      }));
+      const ctx = cloudCtxRef.current;
+      if (ctx) {
+        runCloudWrite((repo) => repo.cloudDeleteStaffInvite(ctx.ownerUid, inviteId, existing?.acceptedUid));
+      }
     },
     [runCloudWrite]
   );
@@ -1066,5 +1926,30 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
     addBulkOrder,
     updateBulkOrderStatus,
     recordShiftClosing,
+    setTaxScheme,
+    addBranch,
+    recordUdhaarPayment,
+    addGwala,
+    recordMilkDelivery,
+    recordGwalaPayout,
+    submitStorefrontOrder,
+    updateStorefrontOrderStatus,
+    updateShopProfile,
+    updateBranch,
+    deleteBranch,
+    updateProduct,
+    deleteProduct,
+    addRawMaterial,
+    updateRawMaterial,
+    deleteRawMaterial,
+    addSupplier,
+    updateSupplier,
+    deleteSupplier,
+    updateGwala,
+    deleteGwala,
+    recordOpeningStock,
+    clearSampleDataForGoLive,
+    upsertStaffInvite,
+    deleteStaffInvite,
   };
 }

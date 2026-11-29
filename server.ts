@@ -1,7 +1,9 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import zlib from 'zlib';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
@@ -172,8 +174,65 @@ ${JSON.stringify(businessSnapshot ?? {}, null, 2)}`;
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    const compressibleExt = new Set(['.js', '.css', '.html', '.svg', '.json']);
+    const mimeByExt: Record<string, string> = {
+      '.js': 'application/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.html': 'text/html; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.json': 'application/json; charset=utf-8',
+    };
+
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' || !String(req.headers['accept-encoding'] || '').includes('gzip')) {
+        next();
+        return;
+      }
+      const cleanPath = req.path === '/' ? '/index.html' : req.path;
+      const ext = path.extname(cleanPath).toLowerCase();
+      if (!compressibleExt.has(ext)) {
+        next();
+        return;
+      }
+      const fullPath = path.resolve(distPath, `.${cleanPath}`);
+      if (!fullPath.startsWith(distPath) || !fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+        next();
+        return;
+      }
+      const raw = fs.readFileSync(fullPath);
+      zlib.gzip(raw, (err, zipped) => {
+        if (err) {
+          next();
+          return;
+        }
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Type', mimeByExt[ext] || 'application/octet-stream');
+        res.setHeader(
+          'Cache-Control',
+          cleanPath.startsWith('/assets/')
+            ? 'public, max-age=31536000, immutable'
+            : 'no-cache'
+        );
+        res.send(zipped);
+      });
+    });
+
+    app.use(
+      express.static(distPath, {
+        setHeaders(res, filePath) {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

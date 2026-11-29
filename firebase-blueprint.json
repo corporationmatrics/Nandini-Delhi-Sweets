@@ -2,14 +2,15 @@
   "entities": {
     "StaffMember": {
       "title": "StaffMember",
-      "description": "Non-PII operational role and branch assignment for Nandini Delhi Sweets staff.",
+      "description": "Legacy shop-wide operational role and branch assignment.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
-        "role": { "type": "string", "enum": ["owner", "cashier", "halwai"] },
-        "branchId": { "type": "string", "enum": ["ALL", "MAIN", "BRANCH_A", "BRANCH_B"] },
+        "role": { "type": "string", "enum": ["owner", "branch_manager", "cashier", "halwai"] },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "active": { "type": "boolean" },
+        "inviteId": { "type": "string", "maxLength": 128 },
         "authorizedUids": { "type": "array", "description": "Bounded list (max 25) of UIDs authorized to list staff" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -29,13 +30,62 @@
       },
       "required": ["uid", "email", "createdAt", "updatedAt"]
     },
+    "ShopMember": {
+      "title": "ShopMember",
+      "description": "Per-shop multi-tenant membership and role assignment.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["owner", "branch_manager", "cashier", "halwai"] },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "active": { "type": "boolean" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "branchId", "active", "ownerUid", "authorizedUids", "createdAt", "updatedAt"]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Email-based staff invitation assigning Cashier, Halwai, or Branch Manager role and branch scope.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["owner", "branch_manager", "cashier", "halwai"] },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "phone": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["PENDING", "ACTIVE", "REVOKED"] },
+        "acceptedUid": { "type": "string", "maxLength": 128 },
+        "invitedAt": { "type": "string", "maxLength": 32 },
+        "invitedBy": { "type": "string", "maxLength": 100 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "displayName", "role", "branchId", "status", "invitedAt", "invitedBy", "ownerUid", "authorizedUids", "createdAt", "updatedAt"]
+    },
     "ShopWorkspace": {
       "title": "ShopWorkspace",
-      "description": "Tenant root configuration for Nandini Delhi Sweets ERP.",
+      "description": "Multi-tenant shop root configuration supporting Regular GST and Composition Scheme.",
       "type": "object",
       "properties": {
         "shopId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "firmName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "shopGstin": { "type": "string", "maxLength": 24 },
+        "fssaiNo": { "type": "string", "maxLength": 24 },
+        "upiVpa": { "type": "string", "maxLength": 100 },
+        "shopPhone": { "type": "string", "maxLength": 32 },
+        "shopAddress": { "type": "string", "maxLength": 240 },
+        "invoicePrefix": { "type": "string", "maxLength": 16 },
+        "nextInvoiceNumber": { "type": "number" },
+        "isLiveMode": { "type": "boolean" },
+        "taxScheme": { "type": "string", "enum": ["REGULAR_5_PCT", "COMPOSITION_SCHEME"] },
+        "compositionTaxRatePct": { "type": "number" },
         "todayDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "authorizedUids": { "type": "array", "description": "Bounded list (max 25) of active staff UIDs" },
@@ -47,10 +97,10 @@
     },
     "Branch": {
       "title": "Branch",
-      "description": "Central kitchen or retail branch master record.",
+      "description": "Dynamic central kitchen or retail branch master record.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "enum": ["MAIN", "BRANCH_A", "BRANCH_B"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "code": { "type": "string", "maxLength": 24 },
         "name": { "type": "string", "maxLength": 100 },
         "location": { "type": "string", "maxLength": 140 },
@@ -108,21 +158,28 @@
     },
     "Product": {
       "title": "Product",
-      "description": "Finished sweet SKU sold across counter, bulk, and online channels.",
+      "description": "Finished sweet SKU sold by kg or by piece across counter, bulk, and customer storefront.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "sku": { "type": "string", "maxLength": 40 },
         "name": { "type": "string", "maxLength": 100 },
         "hindiName": { "type": "string", "maxLength": 100 },
-        "category": { "type": "string", "enum": ["MILK_SWEET", "CASHEW_GHEE", "FESTIVE_LADOO", "BENGALI_SYRUP"] },
+        "category": { "type": "string", "enum": ["MILK_SWEET", "CASHEW_GHEE", "FESTIVE_LADOO", "BENGALI_SYRUP", "CHHATTISGARHI"] },
         "sellingPricePerKg": { "type": "number" },
+        "pricePerPieceINR": { "type": "number" },
+        "piecesPerKg": { "type": "number" },
+        "defaultSaleUnit": { "type": "string", "enum": ["kg", "pcs"] },
         "shelfLifeDays": { "type": "number" },
         "storageType": { "type": "string", "enum": ["CHILLED_4C", "AMBIENT_COOL", "SYRUP_TRAY"] },
         "yesterdaySalesKg": { "type": "number" },
         "avg7DaySalesKg": { "type": "number" },
         "avg15DaySalesKg": { "type": "number" },
         "avg30DaySalesKg": { "type": "number" },
+        "description": { "type": "string", "maxLength": 320 },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "isChhattisgarhi": { "type": "boolean" },
+        "isFeatured": { "type": "boolean" },
         "ownerUid": { "type": "string", "maxLength": 128 },
         "authorizedUids": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -147,11 +204,11 @@
         "packagingCostPerKg": { "type": "number" },
         "otherIngredientCostPerKg": { "type": "number" },
         "reusableByProductNote": { "type": "string", "maxLength": 240 },
-        "ingredients": { "type": "array", "description": "Bounded list (max 40) of RecipeIngredient maps" },
-        "processSteps": { "type": "array", "description": "Bounded list (max 25) of RecipeProcessStep maps" },
+        "ingredients": { "type": "array" },
+        "processSteps": { "type": "array" },
         "qualityStandards": { "type": "object" },
         "controlThresholds": { "type": "object" },
-        "versionHistory": { "type": "array", "description": "Bounded list (max 40) of RecipeVersionRecord maps" },
+        "versionHistory": { "type": "array" },
         "ownerUid": { "type": "string", "maxLength": 128 },
         "authorizedUids": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -170,7 +227,7 @@
         "itemKind": { "type": "string", "enum": ["RAW_MATERIAL", "FINISHED_GOOD"] },
         "itemId": { "type": "string", "maxLength": 64 },
         "itemName": { "type": "string", "maxLength": 120 },
-        "branchId": { "type": "string", "enum": ["MAIN", "BRANCH_A", "BRANCH_B"] },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "quantityDelta": { "type": "number" },
         "unit": { "type": "string", "enum": ["kg", "L", "g", "pcs"] },
         "unitCostINR": { "type": "number" },
@@ -197,7 +254,7 @@
         "productId": { "type": "string", "maxLength": 64 },
         "productName": { "type": "string", "maxLength": 100 },
         "recipeVersion": { "type": "string", "maxLength": 24 },
-        "branchId": { "type": "string", "enum": ["MAIN", "BRANCH_A", "BRANCH_B"] },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "mfgDate": { "type": "string", "maxLength": 16 },
         "expiryDate": { "type": "string", "maxLength": 16 },
         "shiftLabel": { "type": "string", "enum": ["MORNING", "AFTERNOON", "EVENING"] },
@@ -238,8 +295,8 @@
       "properties": {
         "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAtLabel": { "type": "string", "maxLength": 32 },
-        "fromBranchId": { "type": "string", "enum": ["MAIN", "BRANCH_A", "BRANCH_B"] },
-        "toBranchId": { "type": "string", "enum": ["MAIN", "BRANCH_A", "BRANCH_B"] },
+        "fromBranchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toBranchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "productId": { "type": "string", "maxLength": 64 },
         "productName": { "type": "string", "maxLength": 100 },
         "batchId": { "type": "string", "maxLength": 64 },
@@ -265,13 +322,14 @@
     },
     "SalesInvoice": {
       "title": "SalesInvoice",
-      "description": "POS GST invoice across counter, bulk wedding, and online channels.",
+      "description": "POS GST or Composition Bill of Supply invoice supporting kg/pcs and Udhaar credit.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "timestamp": { "type": "string", "maxLength": 32 },
-        "branchId": { "type": "string", "enum": ["MAIN", "BRANCH_A", "BRANCH_B"] },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "channel": { "type": "string", "enum": ["COUNTER", "BULK_WEDDING", "ONLINE_DELIVERY"] },
+        "customerId": { "type": "string", "maxLength": 64 },
         "customerName": { "type": "string", "maxLength": 100 },
         "customerPhone": { "type": "string", "maxLength": 32 },
         "campaignId": { "type": "string", "maxLength": 64 },
@@ -279,9 +337,12 @@
         "subtotalINR": { "type": "number" },
         "discountINR": { "type": "number" },
         "gstINR": { "type": "number" },
+        "taxScheme": { "type": "string", "enum": ["REGULAR_5_PCT", "COMPOSITION_SCHEME"] },
         "deliveryAndPackagingExtraINR": { "type": "number" },
         "totalINR": { "type": "number" },
-        "paymentMethod": { "type": "string", "enum": ["UPI", "CASH", "CARD", "BANK_TRANSFER"] },
+        "paymentMethod": { "type": "string", "enum": ["UPI", "CASH", "CARD", "BANK_TRANSFER", "UDHAAR"] },
+        "paidINR": { "type": "number" },
+        "udhaarDueINR": { "type": "number" },
         "cashier": { "type": "string", "maxLength": 80 },
         "createdByUid": { "type": "string", "maxLength": 128 },
         "ownerUid": { "type": "string", "maxLength": 128 },
@@ -299,7 +360,7 @@
         "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "eventName": { "type": "string", "maxLength": 120 },
         "customerName": { "type": "string", "maxLength": 100 },
-        "branchId": { "type": "string", "enum": ["MAIN", "BRANCH_A", "BRANCH_B"] },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "dueDate": { "type": "string", "maxLength": 16 },
         "productId": { "type": "string", "maxLength": 64 },
         "productName": { "type": "string", "maxLength": 100 },
@@ -335,7 +396,7 @@
         "returningCustomers": { "type": "number" },
         "attributionConfidencePct": { "type": "number" },
         "topProductId": { "type": "string", "maxLength": 64 },
-        "bestBranchId": { "type": "string", "enum": ["MAIN", "BRANCH_A", "BRANCH_B"] },
+        "bestBranchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "maxLength": 128 },
         "authorizedUids": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -350,7 +411,7 @@
       "properties": {
         "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "date": { "type": "string", "maxLength": 16 },
-        "branchId": { "type": "string", "enum": ["MAIN", "BRANCH_A", "BRANCH_B"] },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "category": { "type": "string", "enum": ["RENT", "SALARIES", "UTILITIES_LPG", "PACKAGING", "TRANSPORT", "MARKETING"] },
         "description": { "type": "string", "maxLength": 240 },
         "amountINR": { "type": "number" },
@@ -365,7 +426,7 @@
     },
     "CustomerProfile": {
       "title": "CustomerProfile",
-      "description": "Loyalty and bulk customer directory record.",
+      "description": "Loyalty, bulk, and Udhaar credit customer directory record.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -376,7 +437,9 @@
         "lifetimeSpendINR": { "type": "number" },
         "loyaltyPoints": { "type": "number" },
         "favoriteProduct": { "type": "string", "maxLength": 100 },
-        "preferredBranchId": { "type": "string", "enum": ["MAIN", "BRANCH_A", "BRANCH_B"] },
+        "preferredBranchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "udhaarBalanceINR": { "type": "number" },
+        "creditLimitINR": { "type": "number" },
         "ownerUid": { "type": "string", "maxLength": 128 },
         "authorizedUids": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -386,13 +449,13 @@
     },
     "ShiftClosing": {
       "title": "ShiftClosing",
-      "description": "Immutable daily shift Z-report and cash/UPI/card drawer reconciliation audit record.",
+      "description": "Immutable daily shift Z-report and cash/UPI/card/Udhaar reconciliation audit record.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "date": { "type": "string", "maxLength": 16 },
         "closedAt": { "type": "string", "maxLength": 32 },
-        "branchId": { "type": "string", "enum": ["MAIN", "BRANCH_A", "BRANCH_B"] },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "shiftLabel": { "type": "string", "enum": ["MORNING", "EVENING", "FULL_DAY"] },
         "closedBy": { "type": "string", "maxLength": 80 },
         "openingCashFloatINR": { "type": "number" },
@@ -400,6 +463,7 @@
         "expectedUpiINR": { "type": "number" },
         "expectedCardINR": { "type": "number" },
         "expectedBankTransferINR": { "type": "number" },
+        "expectedUdhaarINR": { "type": "number" },
         "cashExpensesINR": { "type": "number" },
         "expectedDrawerCashINR": { "type": "number" },
         "countedCashINR": { "type": "number" },
@@ -427,12 +491,129 @@
         "invoiceCount", "status", "createdByUid", "ownerUid", "authorizedUids",
         "createdAt", "updatedAt"
       ]
+    },
+    "UdhaarTransaction": {
+      "title": "UdhaarTransaction",
+      "description": "Append-only customer credit sale or payment settlement ledger entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerId": { "type": "string", "maxLength": 64 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerPhone": { "type": "string", "maxLength": 32 },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 16 },
+        "timestamp": { "type": "string", "maxLength": 32 },
+        "type": { "type": "string", "enum": ["CREDIT_SALE", "PAYMENT_RECEIVED"] },
+        "amountINR": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["CASH", "UPI", "CARD", "BANK_TRANSFER"] },
+        "invoiceId": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 240 },
+        "recordedBy": { "type": "string", "maxLength": 80 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "customerId", "customerName", "customerPhone", "branchId", "date", "timestamp", "type", "amountINR", "note", "recordedBy", "createdByUid", "ownerUid", "authorizedUids", "createdAt", "updatedAt"]
+    },
+    "GwalaProfile": {
+      "title": "GwalaProfile",
+      "description": "Local dairy supplier (gwala) master record for the daily milk register.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "villageOrRoute": { "type": "string", "maxLength": 120 },
+        "milkType": { "type": "string", "enum": ["BUFFALO", "COW", "MIXED"] },
+        "defaultRatePerLitreINR": { "type": "number" },
+        "openingBalanceOwedINR": { "type": "number" },
+        "active": { "type": "boolean" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "phone", "villageOrRoute", "milkType", "defaultRatePerLitreINR", "openingBalanceOwedINR", "active", "ownerUid", "authorizedUids", "createdAt", "updatedAt"]
+    },
+    "MilkDeliveryEntry": {
+      "title": "MilkDeliveryEntry",
+      "description": "Append-only daily morning/evening milk delivery log with fat/SNF test and payable amount.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 16 },
+        "shift": { "type": "string", "enum": ["MORNING", "EVENING"] },
+        "gwalaId": { "type": "string", "maxLength": 64 },
+        "gwalaName": { "type": "string", "maxLength": 100 },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "litres": { "type": "number" },
+        "fatPct": { "type": "number" },
+        "snfPct": { "type": "number" },
+        "ratePerLitreINR": { "type": "number" },
+        "totalAmountINR": { "type": "number" },
+        "receivedBy": { "type": "string", "maxLength": 80 },
+        "note": { "type": "string", "maxLength": 240 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "date", "shift", "gwalaId", "gwalaName", "branchId", "litres", "fatPct", "snfPct", "ratePerLitreINR", "totalAmountINR", "receivedBy", "createdByUid", "ownerUid", "authorizedUids", "createdAt", "updatedAt"]
+    },
+    "GwalaPayoutEntry": {
+      "title": "GwalaPayoutEntry",
+      "description": "Append-only payout record settling milk dues with a gwala.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 16 },
+        "gwalaId": { "type": "string", "maxLength": 64 },
+        "gwalaName": { "type": "string", "maxLength": 100 },
+        "amountINR": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["CASH", "UPI", "BANK_TRANSFER"] },
+        "reference": { "type": "string", "maxLength": 160 },
+        "paidBy": { "type": "string", "maxLength": 80 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "date", "gwalaId", "gwalaName", "amountINR", "paymentMode", "reference", "paidBy", "createdByUid", "ownerUid", "authorizedUids", "createdAt", "updatedAt"]
+    },
+    "StorefrontOrder": {
+      "title": "StorefrontOrder",
+      "description": "Online menu order, festive gift box booking, or wedding bulk enquiry submitted via the customer website.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "maxLength": 32 },
+        "type": { "type": "string", "enum": ["ONLINE_ORDER", "GIFT_BOX", "WEDDING_ENQUIRY"] },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerPhone": { "type": "string", "maxLength": 32 },
+        "customerEmail": { "type": "string", "maxLength": 120 },
+        "pickupOrDeliveryBranchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deliveryDate": { "type": "string", "maxLength": 16 },
+        "itemsSummary": { "type": "string", "maxLength": 600 },
+        "estimatedTotalINR": { "type": "number" },
+        "guestCount": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["NEW", "CONFIRMED", "PREPARING", "COMPLETED"] },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "authorizedUids": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "createdAt", "type", "customerName", "customerPhone", "pickupOrDeliveryBranchId", "deliveryDate", "itemsSummary", "estimatedTotalINR", "status", "ownerUid", "authorizedUids", "updatedAt"]
     }
   },
   "firestore": {
     "/staff/{uid}": {
       "schema": { "$ref": "#/entities/StaffMember" },
-      "description": "Operational role (owner/cashier/halwai) and branch assignment for each staff member."
+      "description": "Legacy operational role and branch assignment for staff."
     },
     "/staff/{uid}/private/{docId}": {
       "schema": { "$ref": "#/entities/StaffPrivateProfile" },
@@ -440,11 +621,19 @@
     },
     "/shops/{shopId}": {
       "schema": { "$ref": "#/entities/ShopWorkspace" },
-      "description": "Root tenant workspace document for Nandini Delhi Sweets."
+      "description": "Multi-tenant shop root workspace document."
+    },
+    "/shops/{shopId}/members/{uid}": {
+      "schema": { "$ref": "#/entities/ShopMember" },
+      "description": "Per-shop multi-tenant role and branch assignment."
+    },
+    "/shops/{shopId}/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Email-based staff invitations that auto-activate Cashiers, Halwais, and Branch Managers on Google sign-in."
     },
     "/shops/{shopId}/branches/{branchId}": {
       "schema": { "$ref": "#/entities/Branch" },
-      "description": "Central kitchen and retail branch records."
+      "description": "Dynamic central kitchen and retail branch records."
     },
     "/shops/{shopId}/rawMaterials/{materialId}": {
       "schema": { "$ref": "#/entities/RawMaterial" },
@@ -456,7 +645,7 @@
     },
     "/shops/{shopId}/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
-      "description": "Finished sweet SKU master catalog."
+      "description": "Finished sweet SKU master catalog (kg and per-piece pricing)."
     },
     "/shops/{shopId}/recipes/{recipeId}": {
       "schema": { "$ref": "#/entities/Recipe" },
@@ -476,7 +665,7 @@
     },
     "/shops/{shopId}/sales/{saleId}": {
       "schema": { "$ref": "#/entities/SalesInvoice" },
-      "description": "Counter, bulk, and online GST invoices."
+      "description": "Counter, bulk, and online GST/Composition invoices."
     },
     "/shops/{shopId}/bulkOrders/{orderId}": {
       "schema": { "$ref": "#/entities/BulkOrder" },
@@ -492,11 +681,31 @@
     },
     "/shops/{shopId}/customers/{customerId}": {
       "schema": { "$ref": "#/entities/CustomerProfile" },
-      "description": "Customer directory and loyalty balances."
+      "description": "Customer directory, loyalty balances, and Udhaar dues."
     },
     "/shops/{shopId}/shiftClosings/{closingId}": {
       "schema": { "$ref": "#/entities/ShiftClosing" },
-      "description": "Immutable daily shift Z-reports and drawer cash/UPI/card reconciliations."
+      "description": "Immutable daily shift Z-reports and drawer reconciliations."
+    },
+    "/shops/{shopId}/udhaarLedger/{txId}": {
+      "schema": { "$ref": "#/entities/UdhaarTransaction" },
+      "description": "Append-only Udhaar credit sales and customer payment settlements."
+    },
+    "/shops/{shopId}/gwalas/{gwalaId}": {
+      "schema": { "$ref": "#/entities/GwalaProfile" },
+      "description": "Local milkman (gwala) directory for daily milk register."
+    },
+    "/shops/{shopId}/milkRegister/{entryId}": {
+      "schema": { "$ref": "#/entities/MilkDeliveryEntry" },
+      "description": "Append-only daily morning/evening milk delivery log."
+    },
+    "/shops/{shopId}/gwalaPayouts/{payoutId}": {
+      "schema": { "$ref": "#/entities/GwalaPayoutEntry" },
+      "description": "Append-only milkman payout settlement ledger."
+    },
+    "/shops/{shopId}/storefrontOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/StorefrontOrder" },
+      "description": "Online customer orders, festive gift boxes, and wedding enquiries."
     }
   }
 }

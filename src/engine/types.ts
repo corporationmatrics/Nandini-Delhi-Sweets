@@ -1,3 +1,11 @@
+// Core Domain Types for Sweet Shop Management, Customer Storefront & Intelligence System
+
+export type BranchId = string;
+
+export type TaxScheme = 'REGULAR_5_PCT' | 'COMPOSITION_SCHEME';
+
+export type SaleUnit = 'kg' | 'pcs';
+
 export type ThemeMode = 'studio' | 'light' | 'dark';
 
 export type ModuleId =
@@ -11,9 +19,10 @@ export type ModuleId =
   | 'profitability'
   | 'marketing'
   | 'finance'
-  | 'intelligence';
+  | 'intelligence'
+  | 'settings';
 
-export type BranchId = 'MAIN' | 'BRANCH_A' | 'BRANCH_B';
+export type ForecastScenario = 'weekday' | 'weekend' | 'wedding' | 'festival' | 'rainy';
 
 export interface Branch {
   id: BranchId;
@@ -24,6 +33,149 @@ export interface Branch {
   manager: string;
   dailyOverheadINR: number;
   monthlyRentINR: number;
+}
+
+export type RawMaterialCategory =
+  | 'DAIRY'
+  | 'SWEETENER'
+  | 'DRY_FRUIT'
+  | 'FAT'
+  | 'FLOUR_SPICE'
+  | 'PACKAGING';
+
+export interface RawMaterial {
+  id: string;
+  sku: string;
+  name: string;
+  category: RawMaterialCategory;
+  unit: 'kg' | 'L' | 'pcs';
+  costPerUnitINR: number;
+  reorderLevel: number;
+  safetyBuffer: number;
+  preferredSupplierId: string;
+}
+
+export interface Supplier {
+  id: string;
+  name: string;
+  city: string;
+  category: string;
+  phone: string;
+  onTimeRatePct: number;
+  qualityScorePct: number;
+  paymentTerms: string;
+}
+
+export type ProductCategory =
+  | 'MILK_SWEET'
+  | 'CASHEW_GHEE'
+  | 'FESTIVE_LADOO'
+  | 'BENGALI_SYRUP'
+  | 'CHHATTISGARHI';
+
+export interface Product {
+  id: string;
+  sku: string;
+  name: string;
+  hindiName: string;
+  category: ProductCategory;
+  sellingPricePerKg: number;
+  pricePerPieceINR?: number;
+  piecesPerKg?: number;
+  defaultSaleUnit?: SaleUnit;
+  description?: string;
+  isChhattisgarhi?: boolean;
+  isFeatured?: boolean;
+  shelfLifeDays: number;
+  storageType: 'CHILLED_4C' | 'AMBIENT_COOL' | 'SYRUP_TRAY';
+  yesterdaySalesKg: number;
+  avg7DaySalesKg: number;
+  avg15DaySalesKg: number;
+  avg30DaySalesKg: number;
+  imageUrl?: string;
+}
+
+export type IngredientUsageRole = 'DIRECT' | 'INTERMEDIATE' | 'FLAVOUR_NONLINEAR';
+
+export interface RecipeIngredient {
+  rawMaterialId: string;
+  name: string;
+  quantity: number;
+  unit: 'kg' | 'L' | 'pcs';
+  allowedVariancePct?: number;
+  specification?: string;
+  usageRole?: IngredientUsageRole;
+  densityKgPerLitre?: number;
+  scalingExponent?: number;
+}
+
+export interface RecipeProcessStep {
+  stepNumber?: number;
+  stepNo?: number;
+  stageName?: string;
+  title?: string;
+  expectedDurationMin?: number;
+  durationMin?: number;
+  tempMinC?: number;
+  tempMaxC?: number;
+  targetTempC?: number;
+  targetBrix?: number;
+  equipment?: string;
+  measurementRequired?: boolean;
+  expectedRetentionPct?: number;
+  processNotes?: string;
+  checkpointNote?: string;
+}
+
+export interface RecipeQualityStandards {
+  colour?: string;
+  texture?: string;
+  sizeOrDimensions?: string;
+  moistureTargetPct?: string;
+  tasteProfile?: string;
+  weightPerPieceG?: number;
+  targetMoisturePct?: number;
+  targetSyrupBrix?: number;
+  pieceWeightGrams?: number;
+  textureNote?: string;
+  shelfLifeNote?: string;
+  sensoryNote?: string;
+}
+
+export interface RecipeControlThresholds {
+  normalYieldTolerancePct: number;
+  investigationYieldTolerancePct: number;
+  maxConsumptionVariancePct: number;
+}
+
+export interface RecipeVersionRecord {
+  version: string;
+  effectiveFrom: string;
+  approvedBy: string;
+  changeReason: string;
+  standardBatchOutputKg: number;
+  expectedCookingLossPct: number;
+  ingredientsSnapshot: RecipeIngredient[];
+}
+
+export interface Recipe {
+  id: string;
+  productId: string;
+  version: string;
+  standardBatchOutputKg: number;
+  expectedCookingLossPct: number;
+  expectedDurationMin?: number;
+  locked: boolean;
+  labourCostPerKg: number;
+  fuelElectricityPerKg: number;
+  packagingCostPerKg: number;
+  otherIngredientCostPerKg: number;
+  reusableByProductNote?: string;
+  ingredients: RecipeIngredient[];
+  processSteps?: RecipeProcessStep[];
+  qualityStandards?: RecipeQualityStandards;
+  controlThresholds?: RecipeControlThresholds;
+  versionHistory?: RecipeVersionRecord[];
 }
 
 export type StockMovementType =
@@ -46,7 +198,7 @@ export interface StockLedgerEntry {
   itemId: string;
   itemName: string;
   branchId: BranchId;
-  quantityDelta: number; // positive = inflow, negative = outflow
+  quantityDelta: number;
   unit: 'kg' | 'L' | 'g' | 'pcs';
   unitCostINR: number;
   batchId?: string;
@@ -57,114 +209,16 @@ export interface StockLedgerEntry {
   note: string;
 }
 
-export interface RawMaterial {
-  id: string;
-  sku: string;
-  name: string;
-  category: 'DAIRY' | 'SWEETENER' | 'DRY_FRUIT' | 'FAT' | 'FLOUR_SPICE' | 'PACKAGING';
-  unit: 'kg' | 'L' | 'pcs';
-  costPerUnitINR: number;
-  reorderLevel: number;
-  safetyBuffer: number;
-  preferredSupplierId: string;
-}
+export type BatchControlLevel = 'GREEN' | 'AMBER' | 'RED';
+export type BatchReviewStatus = 'APPROVED' | 'PENDING_REVIEW' | 'INVESTIGATION_OPEN';
 
-export interface Supplier {
-  id: string;
-  name: string;
-  city: string;
-  category: string;
-  phone: string;
-  onTimeRatePct: number;
-  qualityScorePct: number;
-  paymentTerms: string;
-}
-
-export type IngredientUsageRole = 'DIRECT' | 'INTERMEDIATE' | 'FLAVOUR_NONLINEAR';
-
-export interface RecipeIngredient {
-  rawMaterialId: string;
-  name: string;
-  quantity: number;
-  unit: 'kg' | 'L' | 'pcs';
-  allowedVariancePct?: number;
-  specification?: string;
-  usageRole?: IngredientUsageRole;
-  densityKgPerLitre?: number; // Explicit density conversion for litres (never assume 1 L = 1 kg)
-  scalingExponent?: number; // 1.0 = linear; <1.0 = nonlinear (e.g. spices/aromatics/frying medium)
-}
-
-export interface RecipeProcessStep {
-  stepNumber: number;
-  stageName: string;
-  expectedDurationMin: number;
-  tempMinC?: number;
-  tempMaxC?: number;
+export interface BatchStageMeasurement {
+  stage: string;
+  expectedMassKg: number;
+  measuredMassKg: number;
   equipment: string;
-  measurementRequired: boolean;
-  expectedRetentionPct: number;
-  processNotes: string;
-}
-
-export interface RecipeQualityStandards {
-  colour: string;
-  texture: string;
-  sizeOrDimensions: string;
-  moistureTargetPct: string;
-  tasteProfile: string;
-  weightPerPieceG: number;
-}
-
-export interface RecipeControlThresholds {
-  normalYieldTolerancePct: number; // Green band (+/- %)
-  investigationYieldTolerancePct: number; // Amber band (+/- %); beyond is Red Critical
-  maxConsumptionVariancePct: number; // Amber threshold for ingredient consumption variance
-}
-
-export interface RecipeVersionRecord {
-  version: string;
-  effectiveFrom: string;
-  approvedBy: string;
-  changeReason: string;
-  standardBatchOutputKg: number;
-  expectedCookingLossPct: number;
-  ingredientsSnapshot: RecipeIngredient[];
-}
-
-export interface Recipe {
-  id: string;
-  productId: string;
-  version: string;
-  standardBatchOutputKg: number;
-  expectedCookingLossPct: number;
-  expectedDurationMin?: number;
-  locked?: boolean;
-  labourCostPerKg: number;
-  fuelElectricityPerKg: number;
-  packagingCostPerKg: number;
-  otherIngredientCostPerKg: number;
-  reusableByProductNote?: string;
-  ingredients: RecipeIngredient[];
-  processSteps?: RecipeProcessStep[];
-  qualityStandards?: RecipeQualityStandards;
-  controlThresholds?: RecipeControlThresholds;
-  versionHistory?: RecipeVersionRecord[];
-}
-
-export interface Product {
-  id: string;
-  sku: string;
-  name: string;
-  hindiName: string;
-  category: 'MILK_SWEET' | 'CASHEW_GHEE' | 'FESTIVE_LADOO' | 'BENGALI_SYRUP';
-  sellingPricePerKg: number;
-  shelfLifeDays: number;
-  storageType: 'CHILLED_4C' | 'AMBIENT_COOL' | 'SYRUP_TRAY';
-  yesterdaySalesKg: number;
-  avg7DaySalesKg: number;
-  avg15DaySalesKg: number;
-  avg30DaySalesKg: number;
-  imageUrl?: string;
+  recordedAt: string;
+  recordedBy: string;
 }
 
 export interface BatchIngredientUsage {
@@ -180,20 +234,8 @@ export interface BatchIngredientUsage {
   materialLotId?: string;
 }
 
-export interface BatchStageMeasurement {
-  stage: string;
-  expectedMassKg: number;
-  measuredMassKg: number;
-  equipment: string;
-  recordedAt: string;
-  recordedBy: string;
-}
-
-export type BatchControlLevel = 'GREEN' | 'AMBER' | 'RED';
-export type BatchReviewStatus = 'APPROVED' | 'PENDING_REVIEW' | 'INVESTIGATION_OPEN';
-
 export interface ProductionBatch {
-  id: string; // e.g., BCH-2026-1128-01
+  id: string;
   productId: string;
   productName: string;
   recipeVersion?: string;
@@ -207,9 +249,9 @@ export interface ProductionBatch {
   tareWeightKg?: number;
   scaleCalibrated?: boolean;
   expectedOutputKg: number;
-  actualOutputKg: number; // Good saleable finished output
+  actualOutputKg: number;
   rejectedOutputKg?: number;
-  reworkOutputKg?: number; // Tracked separately to prevent double counting
+  reworkOutputKg?: number;
   cookingLossKg: number;
   handlingLossKg: number;
   unexplainedVarianceKg: number;
@@ -256,13 +298,16 @@ export interface BranchTransfer {
 }
 
 export type SalesChannel = 'COUNTER' | 'BULK_WEDDING' | 'ONLINE_DELIVERY';
-export type PaymentMethod = 'UPI' | 'CASH' | 'CARD' | 'BANK_TRANSFER';
+export type PaymentMethod = 'UPI' | 'CASH' | 'CARD' | 'BANK_TRANSFER' | 'UDHAAR';
 
 export interface SaleLineItem {
   productId: string;
   productName: string;
   batchId: string;
   quantityKg: number;
+  saleUnit?: SaleUnit;
+  billedQty?: number;
+  piecesPerKg?: number;
   unitPriceINR: number;
   discountPct: number;
   lineSubtotalINR: number;
@@ -274,15 +319,19 @@ export interface SalesInvoice {
   timestamp: string;
   branchId: BranchId;
   channel: SalesChannel;
+  customerId?: string;
   customerName: string;
   customerPhone?: string;
   campaignId?: string;
+  taxScheme?: TaxScheme;
   items: SaleLineItem[];
   subtotalINR: number;
   discountINR: number;
   gstINR: number;
   deliveryAndPackagingExtraINR: number;
   totalINR: number;
+  paidINR?: number;
+  udhaarDueINR?: number;
   paymentMethod: PaymentMethod;
   cashier: string;
 }
@@ -301,10 +350,18 @@ export interface BulkOrder {
   status: 'CONFIRMED' | 'IN_PRODUCTION' | 'DELIVERED';
 }
 
+export type MarketingChannel =
+  | 'FESTIVAL'
+  | 'WHATSAPP'
+  | 'SOCIAL_ADS'
+  | 'LOCAL_BANNER'
+  | 'LOYALTY'
+  | 'CORPORATE';
+
 export interface MarketingCampaign {
   id: string;
   name: string;
-  channel: 'FESTIVAL' | 'WHATSAPP' | 'SOCIAL_ADS' | 'LOCAL_BANNER' | 'LOYALTY' | 'CORPORATE';
+  channel: MarketingChannel;
   startDate: string;
   endDate: string;
   status: 'ACTIVE' | 'COMPLETED' | 'PLANNED';
@@ -321,14 +378,22 @@ export interface MarketingCampaign {
   bestBranchId: BranchId;
 }
 
+export type ExpenseCategory =
+  | 'RENT'
+  | 'SALARIES'
+  | 'UTILITIES_LPG'
+  | 'PACKAGING'
+  | 'TRANSPORT'
+  | 'MARKETING';
+
 export interface ExpenseRecord {
   id: string;
   date: string;
   branchId: BranchId;
-  category: 'RENT' | 'SALARIES' | 'UTILITIES_LPG' | 'PACKAGING' | 'TRANSPORT' | 'MARKETING';
+  category: ExpenseCategory;
   description: string;
   amountINR: number;
-  paymentMode: PaymentMethod;
+  paymentMode: Exclude<PaymentMethod, 'UDHAAR'>;
 }
 
 export interface CustomerProfile {
@@ -339,8 +404,80 @@ export interface CustomerProfile {
   totalOrders: number;
   lifetimeSpendINR: number;
   loyaltyPoints: number;
+  udhaarBalanceINR?: number;
+  creditLimitINR?: number;
   favoriteProduct: string;
   preferredBranchId: BranchId;
+}
+
+export interface UdhaarTransaction {
+  id: string;
+  date: string;
+  timestamp: string;
+  customerId: string;
+  customerName: string;
+  customerPhone: string;
+  branchId: BranchId;
+  type: 'CREDIT_BILL' | 'PAYMENT_RECEIVED';
+  amountINR: number;
+  paymentMode?: Exclude<PaymentMethod, 'UDHAAR'>;
+  invoiceId?: string;
+  note: string;
+  actor: string;
+}
+
+export interface GwalaProfile {
+  id: string;
+  name: string;
+  phone: string;
+  village: string;
+  milkType: 'BUFFALO' | 'COW' | 'MIXED';
+  ratePerLitreINR: number;
+  active: boolean;
+}
+
+export interface MilkDeliveryEntry {
+  id: string;
+  date: string;
+  shift: 'MORNING' | 'EVENING';
+  gwalaId: string;
+  gwalaName: string;
+  litres: number;
+  fatPct: number;
+  snfPct: number;
+  ratePerLitreINR: number;
+  amountINR: number;
+  branchId: BranchId;
+  qualityStatus: 'ACCEPTED' | 'LOW_FAT_DEDUCTION';
+  note?: string;
+}
+
+export interface GwalaPayoutEntry {
+  id: string;
+  date: string;
+  gwalaId: string;
+  gwalaName: string;
+  amountINR: number;
+  paymentMode: Exclude<PaymentMethod, 'UDHAAR'>;
+  note?: string;
+  actor: string;
+}
+
+export interface StorefrontOrder {
+  id: string;
+  orderCode: string;
+  createdAt: string;
+  type: 'ONLINE_ORDER' | 'GIFT_BOX' | 'WEDDING_ENQUIRY';
+  customerName: string;
+  customerPhone: string;
+  deliveryDate: string;
+  branchId: BranchId;
+  itemsSummary: string;
+  estimatedTotalINR: number;
+  giftBoxType?: string;
+  guestCount?: number;
+  status: 'NEW' | 'CONFIRMED' | 'DISPATCHED' | 'COMPLETED';
+  note?: string;
 }
 
 export type ShiftClosingLabel = 'MORNING' | 'EVENING' | 'FULL_DAY';
@@ -358,6 +495,7 @@ export interface ShiftClosingRecord {
   expectedUpiINR: number;
   expectedCardINR: number;
   expectedBankTransferINR: number;
+  expectedUdhaarINR?: number;
   cashExpensesINR: number;
   expectedDrawerCashINR: number;
   countedCashINR: number;
@@ -372,10 +510,50 @@ export interface ShiftClosingRecord {
   notes?: string;
 }
 
-export type ForecastScenario = 'weekday' | 'weekend' | 'wedding' | 'festival' | 'rainy';
+export interface ProactiveInsight {
+  id: string;
+  category:
+    | 'Raw Material Variance'
+    | 'Unsold Inventory'
+    | 'Sales Opportunity'
+    | 'Profit Opportunity'
+    | 'Marketing ROI'
+    | 'Expiry Alert';
+  severity: 'HIGH' | 'MEDIUM' | 'OPPORTUNITY';
+  title: string;
+  detail: string;
+  recommendedAction: string;
+  targetModule: ModuleId;
+  metricHighlight: string;
+}
+
+export interface StaffInviteRecord {
+  id: string;
+  email: string;
+  displayName: string;
+  role: 'owner' | 'branch_manager' | 'cashier' | 'halwai';
+  branchId: BranchId | 'ALL';
+  phone?: string;
+  status: 'PENDING' | 'ACTIVE' | 'REVOKED';
+  acceptedUid?: string;
+  invitedAt: string;
+  invitedBy: string;
+}
 
 export interface BusinessState {
-  todayDate: string; // YYYY-MM-DD
+  shopId?: string;
+  firmName?: string;
+  shopGstin?: string;
+  fssaiNo?: string;
+  upiVpa?: string;
+  shopPhone?: string;
+  shopAddress?: string;
+  invoicePrefix?: string;
+  nextInvoiceNumber?: number;
+  isLiveMode?: boolean;
+  taxScheme: TaxScheme;
+  compositionTaxRatePct: number;
+  todayDate: string;
   branches: Branch[];
   rawMaterials: RawMaterial[];
   suppliers: Supplier[];
@@ -389,16 +567,11 @@ export interface BusinessState {
   campaigns: MarketingCampaign[];
   expenses: ExpenseRecord[];
   customers: CustomerProfile[];
+  udhaarLedger: UdhaarTransaction[];
+  gwalas: GwalaProfile[];
+  milkRegister: MilkDeliveryEntry[];
+  gwalaPayouts: GwalaPayoutEntry[];
+  storefrontOrders: StorefrontOrder[];
   shiftClosings: ShiftClosingRecord[];
-}
-
-export interface ProactiveInsight {
-  id: string;
-  category: 'Raw Material Variance' | 'Unsold Inventory' | 'Sales Opportunity' | 'Profit Opportunity' | 'Expiry Alert';
-  severity: 'HIGH' | 'MEDIUM' | 'OPPORTUNITY';
-  title: string;
-  detail: string;
-  recommendedAction: string;
-  targetModule: ModuleId;
-  metricHighlight: string;
+  staffDirectory?: StaffInviteRecord[];
 }

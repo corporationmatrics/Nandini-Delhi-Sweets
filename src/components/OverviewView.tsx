@@ -72,7 +72,9 @@ export function OverviewView({ state, theme, onNavigate, onOpenGlobe }: Overview
               className="text-xs font-semibold tracking-wider"
               style={{ color: theme === 'light' ? 'var(--accent-primary)' : 'rgba(255,255,255,0.82)' }}
             >
-              Nandini Delhi Sweets · Raipur Central Kitchen & 2 Retail Branches · {state.todayDate}
+              {state.firmName || 'Nandini Delhi Sweets'} · {state.branches.length}{' '}
+              {state.branches.length === 1 ? 'Branch' : 'Branches'} · {state.todayDate}
+              {state.isLiveMode ? ' · LIVE SHOP MODE' : ''}
             </div>
             <h2 className="font-display italic font-extrabold text-3xl sm:text-4xl tracking-tight leading-tight text-balance">
               SWEET SHOP INTELLIGENCE SYSTEM
@@ -203,7 +205,19 @@ export function OverviewView({ state, theme, onNavigate, onOpenGlobe }: Overview
             {formatINR(profitability.totals.totalWastageLossINR)}
           </div>
           <div className="mt-2 flex items-center justify-between gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
-            <span className="truncate">Top driver: Branch B Rasgulla</span>
+            <span className="truncate">
+              {(() => {
+                if (profitability.totals.totalWastageLossINR <= 0) {
+                  return 'Zero wastage recorded';
+                }
+                const topWasted = [...profitability.products].sort(
+                  (a, b) => b.wastageLossINR - a.wastageLossINR
+                )[0];
+                return topWasted && topWasted.wastageLossINR > 0
+                  ? `Top driver: ${topWasted.productName}`
+                  : 'Transit & expiry losses';
+              })()}
+            </span>
             <button
               type="button"
               onClick={() => onNavigate('finished-goods')}
@@ -377,54 +391,75 @@ export function OverviewView({ state, theme, onNavigate, onOpenGlobe }: Overview
           </div>
 
           <div className="matrics-surface rounded-xl p-6 space-y-3">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-              <h3 className="font-display font-bold text-base">Selling Well vs Realized Profit</h3>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <h3 className="font-display font-bold text-base">Selling Well vs Realized Profit</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('profitability')}
+                className="text-xs font-semibold hover:underline shrink-0"
+                style={{ color: 'var(--accent-primary)' }}
+              >
+                All {profitability.products.length} sweets →
+              </button>
             </div>
             <div className="space-y-2.5">
-              {profitability.products.map((p) => (
-                <div
-                  key={p.productId}
-                  className="flex items-center justify-between text-xs py-2 border-b last:border-b-0"
-                  style={{ borderColor: 'var(--border-subtle)' }}
-                >
-                  <div className="min-w-0">
-                    <div className="font-semibold text-sm flex items-center gap-2">
-                      <span>{p.productName}</span>
-                      {p.trapFlag && (
-                        <span className="text-[11px] font-semibold text-red-600 dark:text-red-400">
-                          Low realized profit
-                        </span>
-                      )}
+              {[...profitability.products]
+                .sort(
+                  (a, b) =>
+                    b.soldQtyKg * 500 +
+                    Math.abs(b.realizedNetProfitINR) +
+                    b.wastedQtyKg * 300 -
+                    (a.soldQtyKg * 500 + Math.abs(a.realizedNetProfitINR) + a.wastedQtyKg * 300)
+                )
+                .slice(0, 8)
+                .map((p) => (
+                  <div
+                    key={p.productId}
+                    className="flex items-center justify-between text-xs py-2 border-b last:border-b-0"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-sm flex items-center gap-2">
+                        <span className="truncate">{p.productName}</span>
+                        {p.trapFlag && (
+                          <span className="text-[11px] font-semibold text-red-600 dark:text-red-400 shrink-0">
+                            Low realized profit
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ color: 'var(--text-muted)' }}>
+                        Sold {p.soldQtyKg} kg · Wasted {p.wastedQtyKg} kg · Gross {p.grossMarginPct}%
+                      </div>
                     </div>
-                    <div style={{ color: 'var(--text-muted)' }}>
-                      Sold {p.soldQtyKg} kg · Wasted {p.wastedQtyKg} kg · Gross {p.grossMarginPct}%
+                    <div className="text-right font-mono-num shrink-0">
+                      <div
+                        className={`font-bold ${
+                          p.realizedNetProfitINR >= 0
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-red-600 dark:text-red-400'
+                        }`}
+                      >
+                        {formatINR(p.realizedNetProfitINR)}
+                      </div>
+                      <div style={{ color: 'var(--text-muted)' }}>{p.realizedNetMarginPct}% net</div>
                     </div>
                   </div>
-                  <div className="text-right font-mono-num shrink-0">
-                    <div
-                      className={`font-bold ${
-                        p.realizedNetProfitINR >= 0
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-red-600 dark:text-red-400'
-                      }`}
-                    >
-                      {formatINR(p.realizedNetProfitINR)}
-                    </div>
-                    <div style={{ color: 'var(--text-muted)' }}>{p.realizedNetMarginPct}% net</div>
-                  </div>
-                </div>
-              ))}
+                ))}
             </div>
           </div>
         </div>
       </section>
 
-      {/* 10 Interconnected Architecture Modules Directory */}
+      {/* Interconnected Architecture Modules Directory */}
       <section className="space-y-4">
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="font-display font-bold text-lg">10 Interconnected ERP Modules</h3>
+            <h3 className="font-display font-bold text-lg">
+              {NAV_MODULES.length - 1} Interconnected ERP Modules
+            </h3>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
               Every module reads and writes through the shared central business ledger
             </p>

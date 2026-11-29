@@ -2,14 +2,18 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookMarked,
+  Building2,
   Calculator,
   CheckCircle2,
+  CreditCard,
   Download,
   FileSpreadsheet,
   Landmark,
+  MessageCircle,
   PlusCircle,
   Printer,
   Search,
+  Settings2,
   Users,
 } from 'lucide-react';
 import {
@@ -22,7 +26,13 @@ import {
   generateStockLedgerCsv,
 } from '../engine/accountingExport';
 import { formatINR } from '../engine/ledger';
+import { computeUdhaarSummaries } from '../engine/shopOperations';
+import {
+  buildWhatsAppUdhaarReminderMessage,
+  buildWhatsAppUrl,
+} from '../engine/whatsappShare';
 import type {
+  Branch,
   BranchId,
   BusinessState,
   ExpenseRecord,
@@ -30,6 +40,7 @@ import type {
   ShiftClosingLabel,
   ShiftClosingRecord,
   StockMovementType,
+  TaxScheme,
 } from '../engine/types';
 import type { ThermalPrinterController } from '../hooks/useThermalPrinter';
 import type { ThermalPrintRequest } from './ThermalPrinterModal';
@@ -48,6 +59,26 @@ interface FinanceLedgerViewProps {
     countedCardINR: number;
     notes?: string;
   }) => ShiftClosingRecord;
+  onRecordUdhaarPayment: (params: {
+    customerId: string;
+    customerName: string;
+    customerPhone: string;
+    branchId: BranchId;
+    amountINR: number;
+    paymentMode: Exclude<PaymentMethod, 'UDHAAR'>;
+    note?: string;
+    actor?: string;
+  }) => void;
+  onSetTaxScheme: (taxScheme: TaxScheme, compositionTaxRatePct?: number) => void;
+  onAddBranch: (params: {
+    code: string;
+    name: string;
+    location: string;
+    type: Branch['type'];
+    manager: string;
+    dailyOverheadINR: number;
+    monthlyRentINR: number;
+  }) => Branch;
   printer: ThermalPrinterController;
   onOpenThermalPreview: (req: ThermalPrintRequest) => void;
 }
@@ -68,20 +99,48 @@ export function FinanceLedgerView({
   state,
   onAddExpense,
   onRecordShiftClosing,
+  onRecordUdhaarPayment,
+  onSetTaxScheme,
+  onAddBranch,
   printer,
   onOpenThermalPreview,
 }: FinanceLedgerViewProps) {
-  const [activeTab, setActiveTab] = useState<'ledger' | 'shift-closing' | 'settlement' | 'customers'>('ledger');
+  const [activeTab, setActiveTab] = useState<
+    'ledger' | 'udhaar' | 'shift-closing' | 'settlement' | 'customers' | 'settings'
+  >('ledger');
   const [ledgerTypeFilter, setLedgerTypeFilter] = useState<'ALL' | StockMovementType>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [exportNotice, setExportNotice] = useState<string | null>(null);
 
+  // Udhaar Settlement State
+  const udhaarReport = useMemo(
+    () => computeUdhaarSummaries(state.customers, state.udhaarLedger),
+    [state.customers, state.udhaarLedger]
+  );
+  const [settleCustId, setSettleCustId] = useState<string>(
+    udhaarReport.summaries[0]?.customerId ?? state.customers[0]?.id ?? ''
+  );
+  const [settleAmount, setSettleAmount] = useState<number>(1500);
+  const [settleMode, setSettleMode] = useState<Exclude<PaymentMethod, 'UDHAAR'>>('UPI');
+  const [settleNote, setSettleNote] = useState('Udhaar recovery receipt');
+  const [settleSuccess, setSettleSuccess] = useState('');
+
+  // Dynamic New Branch Form State
+  const [newBranchCode, setNewBranchCode] = useState('');
+  const [newBranchName, setNewBranchName] = useState('');
+  const [newBranchLocation, setNewBranchLocation] = useState('');
+  const [newBranchType, setNewBranchType] = useState<Branch['type']>('RETAIL_BRANCH');
+  const [newBranchManager, setNewBranchManager] = useState('');
+  const [newBranchOverhead, setNewBranchOverhead] = useState(1400);
+  const [newBranchRent, setNewBranchRent] = useState(32000);
+  const [branchCreatedMsg, setBranchCreatedMsg] = useState('');
+
   // Expense form state
-  const [expBranch, setExpBranch] = useState<BranchId>('MAIN');
+  const [expBranch, setExpBranch] = useState<BranchId>(state.branches[0]?.id ?? 'MAIN');
   const [expCategory, setExpCategory] = useState<ExpenseRecord['category']>('UTILITIES_LPG');
   const [expDesc, setExpDesc] = useState('');
   const [expAmount, setExpAmount] = useState(1500);
-  const [expMode, setExpMode] = useState<PaymentMethod>('UPI');
+  const [expMode, setExpMode] = useState<Exclude<PaymentMethod, 'UDHAAR'>>('UPI');
   const [expSaved, setExpSaved] = useState(false);
 
   // Shift Closing & Z-Report form state
@@ -160,6 +219,7 @@ export function FinanceLedgerView({
       CASH: 0,
       CARD: 0,
       BANK_TRANSFER: 0,
+      UDHAAR: 0,
     };
     let gstCollected = 0;
     for (const inv of state.sales) {
@@ -169,6 +229,47 @@ export function FinanceLedgerView({
     const totalExpenses = state.expenses.reduce((s, e) => s + e.amountINR, 0);
     return { totals, gstCollected, totalExpenses };
   }, [state.sales, state.expenses]);
+
+  const handleSettleUdhaarSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const target =
+      udhaarReport.summaries.find((s) => s.customerId === settleCustId) ??
+      udhaarReport.summaries[0];
+    if (!target || settleAmount <= 0) return;
+    onRecordUdhaarPayment({
+      customerId: target.customerId,
+      customerName: target.customerName,
+      customerPhone: target.customerPhone,
+      branchId: target.branchId || state.branches[0]?.id || 'MAIN',
+      amountINR: settleAmount,
+      paymentMode: settleMode,
+      note: settleNote,
+    });
+    setSettleSuccess(`Received ${formatINR(settleAmount)} from ${target.customerName} via ${settleMode}.`);
+    setTimeout(() => setSettleSuccess(''), 4000);
+  };
+
+  const handleCreateBranchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newBranchName.trim()) return;
+    const created = onAddBranch({
+      code: newBranchCode.trim() || `BR-${state.branches.length + 1}`,
+      name: newBranchName.trim(),
+      location: newBranchLocation.trim() || 'Raipur, CG',
+      type: newBranchType,
+      manager: newBranchManager.trim() || 'Branch Manager',
+      dailyOverheadINR: newBranchOverhead,
+      monthlyRentINR: newBranchRent,
+    });
+    setBranchCreatedMsg(
+      `Branch "${created.name}" (${created.code}) added — now live across POS, Transfers, Stock & Storefront.`
+    );
+    setNewBranchCode('');
+    setNewBranchName('');
+    setNewBranchLocation('');
+    setNewBranchManager('');
+    setTimeout(() => setBranchCreatedMsg(''), 5000);
+  };
 
   const filteredLedger = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -374,17 +475,23 @@ export function FinanceLedgerView({
       >
         {(
           [
-            { id: 'ledger', label: `Central Stock Ledger (${state.ledger.length})` },
-            { id: 'shift-closing', label: `Shift Closing & Z-Report (${state.shiftClosings.length})` },
-            { id: 'settlement', label: `Expenses & Settlements (${state.expenses.length})` },
-            { id: 'customers', label: `Customer Loyalty CRM (${state.customers.length})` },
+            { id: 'ledger', label: `Stock Ledger (${state.ledger.length})` },
+            {
+              id: 'udhaar',
+              label: `Udhaar Credit Dues (${udhaarReport.customersWithDues} · ${formatINR(udhaarReport.totalReceivableINR)})`,
+            },
+            { id: 'shift-closing', label: `Shift Z-Report (${state.shiftClosings.length})` },
+            { id: 'settlement', label: `Expenses (${state.expenses.length})` },
+            { id: 'customers', label: `Customers (${state.customers.length})` },
+            { id: 'settings', label: `Shop Settings & Branches (${state.branches.length})` },
           ] as const
         ).map((tab) => (
           <button
             key={tab.id}
             type="button"
+            data-testid={`finance-tab-${tab.id}`}
             onClick={() => setActiveTab(tab.id)}
-            className="px-3.5 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap"
+            className="px-3.5 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap cursor-pointer"
             style={
               activeTab === tab.id
                 ? { backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }
@@ -395,6 +502,439 @@ export function FinanceLedgerView({
           </button>
         ))}
       </div>
+
+      {activeTab === 'udhaar' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Left: Customer Udhaar Dues Register */}
+            <div className="lg:col-span-7 matrics-surface rounded-xl overflow-hidden">
+              <div className="p-5 border-b flex items-center justify-between" style={{ borderColor: 'var(--border-subtle)' }}>
+                <div className="flex items-center gap-2">
+                  <CreditCard className="w-4.5 h-4.5" style={{ color: 'var(--accent-primary)' }} />
+                  <div>
+                    <h3 className="font-display font-bold text-base">Customer Udhaar (Credit) Dues Register</h3>
+                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      Exact balance owed by every credit customer across all branches
+                    </p>
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Total Receivable</div>
+                  <div data-testid="udhaar-total-receivable" className="font-mono-num text-lg font-bold text-amber-600 dark:text-amber-400">
+                    {formatINR(udhaarReport.totalReceivableINR)}
+                  </div>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                      <th className="py-3 px-4 font-semibold">Customer</th>
+                      <th className="py-3 px-3 font-semibold text-right">Billed (Cr)</th>
+                      <th className="py-3 px-3 font-semibold text-right">Received</th>
+                      <th className="py-3 px-3 font-semibold text-right">Net Owed</th>
+                      <th className="py-3 px-4 font-semibold text-right">Settle</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                    {udhaarReport.summaries.map((row) => (
+                      <tr key={row.customerId} data-testid={`udhaar-row-${row.customerId}`}>
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-sm">{row.customerName}</div>
+                          <div style={{ color: 'var(--text-muted)' }}>
+                            {row.customerPhone} · Last: {row.lastActivityDate || '—'}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-num">
+                          {formatINR(row.totalCreditBilledINR)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-num text-emerald-600 dark:text-emerald-400">
+                          {formatINR(row.totalPaymentsReceivedINR)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono-num font-bold text-amber-600 dark:text-amber-400">
+                          {formatINR(row.balanceOwedINR)}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            {row.balanceOwedINR > 0 && (
+                              <a
+                                href={buildWhatsAppUrl(
+                                  row.customerPhone,
+                                  buildWhatsAppUdhaarReminderMessage({
+                                    shopName: state.firmName || printer.settings.shopName,
+                                    customerName: row.customerName,
+                                    balanceOwedINR: row.balanceOwedINR,
+                                    upiVpa: state.upiVpa || printer.settings.upiVpa,
+                                  })
+                                )}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                data-testid={`udhaar-wa-${row.customerId}`}
+                                className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                                title="Send WhatsApp payment reminder"
+                              >
+                                <MessageCircle className="w-3 h-3" />
+                                <span>Remind</span>
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSettleCustId(row.customerId);
+                                setSettleAmount(Math.max(100, row.balanceOwedINR));
+                              }}
+                              className="px-2.5 py-1 rounded border text-[11px] font-semibold cursor-pointer"
+                              style={{ borderColor: 'var(--border-strong)' }}
+                            >
+                              Collect
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Right: Receive Udhaar Payment Form */}
+            <form onSubmit={handleSettleUdhaarSubmit} className="lg:col-span-5 matrics-surface rounded-xl p-6 space-y-4">
+              <h3 className="font-display font-bold text-base">Receive Udhaar Payment</h3>
+              {settleSuccess && (
+                <div
+                  data-testid="udhaar-settle-success"
+                  className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{settleSuccess}</span>
+                </div>
+              )}
+              <div>
+                <label htmlFor="udhaar-cust" className="block text-xs font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
+                  Customer Account
+                </label>
+                <select
+                  id="udhaar-cust"
+                  value={settleCustId}
+                  onChange={(e) => setSettleCustId(e.target.value)}
+                  className="matrics-input w-full rounded-lg px-2.5 py-2 text-xs font-semibold"
+                >
+                  {udhaarReport.summaries.map((s) => (
+                    <option key={s.customerId} value={s.customerId}>
+                      {s.customerName} (Owed {formatINR(s.balanceOwedINR)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="udhaar-amt" className="block text-xs font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
+                    Amount Received (₹)
+                  </label>
+                  <input
+                    id="udhaar-amt"
+                    type="number"
+                    min={1}
+                    value={settleAmount}
+                    onChange={(e) => setSettleAmount(Number(e.target.value) || 0)}
+                    className="matrics-input w-full rounded-lg px-3 py-2 text-xs font-mono-num font-bold"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="udhaar-mode" className="block text-xs font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
+                    Payment Mode
+                  </label>
+                  <select
+                    id="udhaar-mode"
+                    value={settleMode}
+                    onChange={(e) => setSettleMode(e.target.value as Exclude<PaymentMethod, 'UDHAAR'>)}
+                    className="matrics-input w-full rounded-lg px-2.5 py-2 text-xs font-semibold"
+                  >
+                    <option value="UPI">UPI</option>
+                    <option value="CASH">Cash</option>
+                    <option value="CARD">Card</option>
+                    <option value="BANK_TRANSFER">Bank / NEFT</option>
+                  </select>
+                </div>
+              </div>
+              <input
+                type="text"
+                value={settleNote}
+                onChange={(e) => setSettleNote(e.target.value)}
+                placeholder="Receipt / UTR note"
+                className="matrics-input w-full rounded-lg px-3 py-2 text-xs"
+              />
+              <button
+                type="submit"
+                data-testid="udhaar-settle-btn"
+                className="w-full py-2.5 rounded-xl text-xs font-semibold matrics-accent-btn cursor-pointer"
+              >
+                Post Udhaar Recovery ({formatINR(settleAmount)})
+              </button>
+            </form>
+          </div>
+
+          {/* Append-only Udhaar Transactions Log */}
+          <section className="matrics-surface rounded-xl overflow-hidden">
+            <div className="p-4 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+              <h4 className="font-display font-bold text-sm">Udhaar Ledger History</h4>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                    <th className="py-2.5 px-4 font-semibold">Timestamp</th>
+                    <th className="py-2.5 px-3 font-semibold">Customer</th>
+                    <th className="py-2.5 px-3 font-semibold">Type</th>
+                    <th className="py-2.5 px-3 font-semibold">Note</th>
+                    <th className="py-2.5 px-4 font-semibold text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                  {state.udhaarLedger.slice(0, 20).map((tx) => (
+                    <tr key={tx.id}>
+                      <td className="py-2.5 px-4 font-mono-num" style={{ color: 'var(--text-muted)' }}>
+                        {tx.timestamp}
+                      </td>
+                      <td className="py-2.5 px-3 font-semibold">{tx.customerName}</td>
+                      <td className="py-2.5 px-3 font-mono-num">
+                        {tx.type === 'CREDIT_BILL' ? 'CREDIT BILL' : `PAID (${tx.paymentMode ?? 'CASH'})`}
+                      </td>
+                      <td className="py-2.5 px-3" style={{ color: 'var(--text-muted)' }}>
+                        {tx.note}
+                      </td>
+                      <td
+                        className={`py-2.5 px-4 text-right font-mono-num font-bold ${
+                          tx.type === 'CREDIT_BILL'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {tx.type === 'CREDIT_BILL' ? '+' : '-'}
+                        {formatINR(tx.amountINR)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {activeTab === 'settings' && (
+        <div className="space-y-6">
+          {/* GST Scheme Card */}
+          <section className="matrics-surface rounded-xl p-6 space-y-4">
+            <div className="flex items-center gap-2">
+              <Settings2 className="w-4.5 h-4.5" style={{ color: 'var(--accent-primary)' }} />
+              <div>
+                <h3 className="font-display font-bold text-base">GST Regime &amp; Tax Billing Scheme</h3>
+                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  Switch between Regular 5% GST Tax Invoices and Section 10 Composition Scheme Bills of Supply (0% customer GST)
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <button
+                type="button"
+                onClick={() => onSetTaxScheme('REGULAR_5_PCT', state.compositionTaxRatePct)}
+                className="p-4 rounded-xl border text-left transition-colors cursor-pointer"
+                style={{
+                  borderColor:
+                    state.taxScheme === 'REGULAR_5_PCT' ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                  backgroundColor:
+                    state.taxScheme === 'REGULAR_5_PCT' ? 'var(--bg-surface-muted)' : 'transparent',
+                }}
+              >
+                <div className="font-bold text-sm">Regular GST Scheme (5% Mithai HSN 2106)</div>
+                <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                  Charges 2.5% CGST + 2.5% SGST on customer receipts and exports full GSTR-1 tax breakdown.
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSetTaxScheme('COMPOSITION_SCHEME', 1)}
+                className="p-4 rounded-xl border text-left transition-colors cursor-pointer"
+                style={{
+                  borderColor:
+                    state.taxScheme === 'COMPOSITION_SCHEME' ? 'var(--accent-primary)' : 'var(--border-subtle)',
+                  backgroundColor:
+                    state.taxScheme === 'COMPOSITION_SCHEME' ? 'var(--bg-surface-muted)' : 'transparent',
+                }}
+              >
+                <div className="font-bold text-sm">Composition Scheme (0% Customer GST · Bill of Supply)</div>
+                <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                  Prints statutory &ldquo;Composition taxable person, not eligible to collect tax&rdquo; Bill of Supply and tracks internal 1% turnover tax.
+                </p>
+              </button>
+            </div>
+          </section>
+
+          {/* Dynamic Multi-Branch Directory + Add New Branch Form */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div className="lg:col-span-7 matrics-surface rounded-xl overflow-hidden">
+              <div className="p-5 border-b flex items-center gap-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                <Building2 className="w-4.5 h-4.5" style={{ color: 'var(--accent-primary)' }} />
+                <div>
+                  <h3 className="font-display font-bold text-base">
+                    Active Branches ({state.branches.length})
+                  </h3>
+                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    Branches are dynamic — add a 4th, 5th, or Nth outlet anytime without code changes
+                  </p>
+                </div>
+              </div>
+              <div className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                {state.branches.map((b) => (
+                  <div key={b.id} className="p-4 flex items-center justify-between gap-4 text-xs">
+                    <div>
+                      <div className="font-semibold text-sm">
+                        <span className="font-mono-num mr-2" style={{ color: 'var(--accent-primary)' }}>
+                          {b.code}
+                        </span>
+                        {b.name}
+                      </div>
+                      <div className="mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        {b.location} · Manager: {b.manager} · {b.type.replace('_', ' ')}
+                      </div>
+                    </div>
+                    <div className="text-right font-mono-num shrink-0">
+                      <div className="font-semibold">Rent {formatINR(b.monthlyRentINR)}/mo</div>
+                      <div style={{ color: 'var(--text-muted)' }}>
+                        Overhead {formatINR(b.dailyOverheadINR)}/day
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <form onSubmit={handleCreateBranchSubmit} className="lg:col-span-5 matrics-surface rounded-xl p-6 space-y-4">
+              <h3 className="font-display font-bold text-base">Add New Branch Outlet</h3>
+              {branchCreatedMsg && (
+                <div
+                  data-testid="branch-created-success"
+                  className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{branchCreatedMsg}</span>
+                </div>
+              )}
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label htmlFor="br-code" className="block text-xs font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
+                    Code
+                  </label>
+                  <input
+                    id="br-code"
+                    type="text"
+                    value={newBranchCode}
+                    onChange={(e) => setNewBranchCode(e.target.value)}
+                    placeholder={`BR-${state.branches.length + 1}`}
+                    data-testid="new-branch-code"
+                    className="matrics-input w-full rounded-lg px-2.5 py-2 text-xs font-mono-num"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label htmlFor="br-name" className="block text-xs font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
+                    Branch Name *
+                  </label>
+                  <input
+                    id="br-name"
+                    type="text"
+                    required
+                    value={newBranchName}
+                    onChange={(e) => setNewBranchName(e.target.value)}
+                    placeholder="e.g., Branch C — Shankar Nagar"
+                    data-testid="new-branch-name"
+                    className="matrics-input w-full rounded-lg px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="br-loc" className="block text-xs font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
+                    Location
+                  </label>
+                  <input
+                    id="br-loc"
+                    type="text"
+                    value={newBranchLocation}
+                    onChange={(e) => setNewBranchLocation(e.target.value)}
+                    placeholder="Shankar Nagar, Raipur"
+                    data-testid="new-branch-location"
+                    className="matrics-input w-full rounded-lg px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="br-mgr" className="block text-xs font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
+                    Branch Manager
+                  </label>
+                  <input
+                    id="br-mgr"
+                    type="text"
+                    value={newBranchManager}
+                    onChange={(e) => setNewBranchManager(e.target.value)}
+                    placeholder="Manager name"
+                    className="matrics-input w-full rounded-lg px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label htmlFor="br-type" className="block text-xs font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
+                    Type
+                  </label>
+                  <select
+                    id="br-type"
+                    value={newBranchType}
+                    onChange={(e) => setNewBranchType(e.target.value as Branch['type'])}
+                    className="matrics-input w-full rounded-lg px-2 py-2 text-xs font-semibold"
+                  >
+                    <option value="RETAIL_BRANCH">Retail Shop</option>
+                    <option value="CENTRAL_KITCHEN">Kitchen</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="br-ovh" className="block text-xs font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
+                    Daily Overhead ₹
+                  </label>
+                  <input
+                    id="br-ovh"
+                    type="number"
+                    min={0}
+                    value={newBranchOverhead}
+                    onChange={(e) => setNewBranchOverhead(Number(e.target.value) || 0)}
+                    className="matrics-input w-full rounded-lg px-2.5 py-2 text-xs font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="br-rent" className="block text-xs font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
+                    Monthly Rent ₹
+                  </label>
+                  <input
+                    id="br-rent"
+                    type="number"
+                    min={0}
+                    value={newBranchRent}
+                    onChange={(e) => setNewBranchRent(Number(e.target.value) || 0)}
+                    className="matrics-input w-full rounded-lg px-2.5 py-2 text-xs font-mono-num"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                data-testid="add-branch-submit-btn"
+                className="w-full py-2.5 rounded-xl text-xs font-semibold matrics-accent-btn flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <PlusCircle className="w-4 h-4" />
+                <span>Add Branch to Network</span>
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {activeTab === 'ledger' && (
         <section className="matrics-surface rounded-xl overflow-hidden">
@@ -921,7 +1461,7 @@ export function FinanceLedgerView({
                 <select
                   id="exp-mode"
                   value={expMode}
-                  onChange={(e) => setExpMode(e.target.value as PaymentMethod)}
+                  onChange={(e) => setExpMode(e.target.value as Exclude<PaymentMethod, 'UDHAAR'>)}
                   className="matrics-input w-full rounded-lg px-2.5 py-2 text-xs font-semibold"
                 >
                   <option value="UPI">UPI</option>

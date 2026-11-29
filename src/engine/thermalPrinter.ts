@@ -5,6 +5,7 @@ import type {
   ProductionBatch,
   SalesInvoice,
 } from './types';
+import { buildUpiPaymentUri, generateScannableQrMatrix } from './upiQr';
 
 export type ThermalPaperWidth = '80mm' | '58mm' | '50x30mm';
 export type ThermalConnectionMode = 'BROWSER_PRINT' | 'WEB_USB' | 'WEB_SERIAL';
@@ -172,8 +173,18 @@ export function buildGstReceiptDocument(params: {
   }
   lines.push(centerLine(`GSTIN: ${settings.gstin}`, cols));
   lines.push(centerLine(`FSSAI: ${settings.fssaiNo}`, cols));
+  const isComposition = invoice.taxScheme === 'COMPOSITION_SCHEME';
   lines.push(dividerLine(cols, '='));
-  lines.push(centerLine('TAX INVOICE (HSN 2106)', cols));
+  lines.push(
+    centerLine(
+      isComposition ? 'BILL OF SUPPLY (COMPOSITION)' : 'TAX INVOICE (HSN 2106)',
+      cols
+    )
+  );
+  if (isComposition) {
+    lines.push(centerLine('Composition Taxable Person', cols));
+    lines.push(centerLine('Not eligible to collect tax', cols));
+  }
   lines.push(dividerLine(cols, '-'));
 
   lines.push(padRow(`Inv: ${invoice.id}`, invoice.timestamp.slice(-5), cols));
@@ -193,16 +204,20 @@ export function buildGstReceiptDocument(params: {
   lines.push(dividerLine(cols, '-'));
 
   for (const item of invoice.items) {
+    const qtyLabel =
+      item.saleUnit === 'pcs'
+        ? `${item.billedQty ?? Math.round(item.quantityKg * (item.piecesPerKg ?? 20))}pc`
+        : `${item.quantityKg}kg`;
     if (cols >= 44) {
       const namePart = sanitizeThermalText(item.productName).slice(0, 18).padEnd(18, ' ');
-      const qtyPart = `${item.quantityKg}kg`.padStart(6, ' ');
+      const qtyPart = qtyLabel.padStart(6, ' ');
       const ratePart = `${item.unitPriceINR}`.padStart(6, ' ');
       lines.push(padRow(`${namePart} ${qtyPart} ${ratePart}`, formatThermalCurrency(item.lineSubtotalINR), cols));
     } else {
       lines.push(sanitizeThermalText(item.productName).slice(0, cols));
       lines.push(
         padRow(
-          ` ${item.quantityKg}kg x ${item.unitPriceINR}`,
+          ` ${qtyLabel} x ${item.unitPriceINR}`,
           formatThermalCurrency(item.lineSubtotalINR),
           cols
         )
@@ -224,18 +239,31 @@ export function buildGstReceiptDocument(params: {
   if (invoice.discountINR > 0) {
     lines.push(padRow('Counter Discount', `-${formatThermalCurrency(invoice.discountINR)}`, cols));
   }
-  lines.push(padRow('Taxable Value', formatThermalCurrency(taxable), cols));
-  lines.push(padRow('CGST @ 2.5%', formatThermalCurrency(cgst), cols));
-  lines.push(padRow('SGST @ 2.5%', formatThermalCurrency(sgst), cols));
+  if (isComposition) {
+    lines.push(padRow('GST (Composition)', 'Rs.0 (0%)', cols));
+  } else {
+    lines.push(padRow('Taxable Value', formatThermalCurrency(taxable), cols));
+    lines.push(padRow('CGST @ 2.5%', formatThermalCurrency(cgst), cols));
+    lines.push(padRow('SGST @ 2.5%', formatThermalCurrency(sgst), cols));
+  }
   lines.push(dividerLine(cols, '='));
   lines.push(padRow('GRAND TOTAL', formatThermalCurrency(invoice.totalINR), cols));
+  if (invoice.paymentMethod === 'UDHAAR') {
+    lines.push(padRow('UDHAAR (CREDIT DUE)', formatThermalCurrency(invoice.udhaarDueINR ?? invoice.totalINR), cols));
+  }
   lines.push(dividerLine(cols, '='));
 
   const upiQrPayload = settings.includeUpiQr
-    ? `upi://pay?pa=${encodeURIComponent(settings.upiVpa)}&pn=${encodeURIComponent(settings.shopName)}&am=${invoice.totalINR}&cu=INR&tn=${encodeURIComponent(invoice.id)}`
+    ? buildUpiPaymentUri({
+        vpa: settings.upiVpa,
+        payeeName: settings.shopName,
+        amountINR: invoice.totalINR,
+        transactionNote: `Bill ${invoice.id}`,
+        transactionRef: invoice.id,
+      }) || undefined
     : undefined;
 
-  if (settings.includeUpiQr) {
+  if (settings.includeUpiQr && upiQrPayload) {
     lines.push(centerLine(`UPI: ${settings.upiVpa}`, cols));
   }
   for (const footLine of wrapTextLines(settings.footerMessage, cols)) {
@@ -246,7 +274,7 @@ export function buildGstReceiptDocument(params: {
   return {
     docType: 'GST_RECEIPT',
     referenceId: invoice.id,
-    title: `GST Receipt · ${invoice.id}`,
+    title: isComposition ? `Bill of Supply · ${invoice.id}` : `GST Receipt · ${invoice.id}`,
     recommendedPaperWidth: width === '50x30mm' ? '80mm' : width,
     lines,
     barcodeValue: invoice.id,
@@ -577,43 +605,8 @@ export function generateDeterministicBarcodeBars(value: string): Array<{ x: numb
 }
 
 /**
- * Deterministic 15x15 QR-like visual matrix derived from UPI payload string for thermal receipt preview.
+ * Generates a genuine ISO/IEC 18004 camera-scannable QR matrix for UPI payment on thermal receipts.
  */
-export function generateDeterministicQrMatrix(payload: string, size = 17): boolean[][] {
-  const grid: boolean[][] = Array.from({ length: size }, () => Array(size).fill(false));
-
-  const drawFinder = (r0: number, c0: number) => {
-    for (let r = 0; r < 5; r++) {
-      for (let c = 0; c < 5; c++) {
-        const isBorder = r === 0 || r === 4 || c === 0 || c === 4;
-        const isCenter = r === 2 && c === 2;
-        grid[r0 + r][c0 + c] = isBorder || isCenter;
-      }
-    }
-  };
-
-  drawFinder(0, 0);
-  drawFinder(0, size - 5);
-  drawFinder(size - 5, 0);
-
-  let hash = 2166136261;
-  for (let i = 0; i < payload.length; i++) {
-    hash ^= payload.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
-      const inFinder =
-        (r < 6 && c < 6) ||
-        (r < 6 && c >= size - 6) ||
-        (r >= size - 6 && c < 6);
-      if (inFinder) continue;
-      hash ^= (r * 31 + c * 17) & 0xff;
-      hash = Math.imul(hash, 16777619);
-      grid[r][c] = (hash & 1) === 1;
-    }
-  }
-
-  return grid;
+export function generateDeterministicQrMatrix(payload: string): boolean[][] {
+  return generateScannableQrMatrix(payload);
 }

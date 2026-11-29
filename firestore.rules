@@ -8,7 +8,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Hardened Global Primitives (Zero trust in client custom claims)
+    // Hardened Global Primitives (Multi-Shop SaaS Ownership + Zero Claim Trust)
     // =========================================================================
     function isSignedIn() {
       return request.auth != null;
@@ -18,7 +18,8 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    function isBootstrappedOwner() {
+    // Legacy bootstrap strictly scoped to the original default shop workspace
+    function isLegacyDefaultOwner() {
       return isVerifiedUser()
         && request.auth.token.email == 'upendra.matrix@gmail.com';
     }
@@ -54,8 +55,12 @@ service cloud.firestore {
       return !(key in data) || (data[key] is bool);
     }
 
+    // Dynamic branches: any valid alphanumeric/underscore/hyphen ID up to 64 chars
     function isValidBranchId(val) {
-      return val is string && val in ['MAIN', 'BRANCH_A', 'BRANCH_B'];
+      return val is string
+        && val.size() >= 1
+        && val.size() <= 64
+        && val.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function isValidAuthList(uids) {
@@ -85,22 +90,31 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
     }
 
-    // Role lookups (ONLY called in get/create/update/delete, NEVER in allow list)
+    // =========================================================================
+    // Multi-Shop Role Lookups (ONLY called in get/create/update/delete, NEVER allow list)
+    // =========================================================================
+    function shopExists(shopId) {
+      return exists(/databases/$(database)/documents/shops/$(shopId));
+    }
+
+    function shopDoc(shopId) {
+      return get(/databases/$(database)/documents/shops/$(shopId));
+    }
+
+    function memberExists(shopId, uid) {
+      return exists(/databases/$(database)/documents/shops/$(shopId)/members/$(uid));
+    }
+
+    function memberDoc(shopId, uid) {
+      return get(/databases/$(database)/documents/shops/$(shopId)/members/$(uid));
+    }
+
     function staffDoc(uid) {
       return get(/databases/$(database)/documents/staff/$(uid));
     }
 
-    function isActiveStaff() {
-      return isBootstrappedOwner()
-        || (
-          isVerifiedUser()
-          && exists(/databases/$(database)/documents/staff/$(request.auth.uid))
-          && staffDoc(request.auth.uid).data.active == true
-        );
-    }
-
-    function isOwner() {
-      return isBootstrappedOwner()
+    function isLegacyStaffOwner() {
+      return isLegacyDefaultOwner()
         || (
           isVerifiedUser()
           && exists(/databases/$(database)/documents/staff/$(request.auth.uid))
@@ -109,28 +123,83 @@ service cloud.firestore {
         );
     }
 
-    function isHalwai() {
-      return isOwner()
-        || (
-          isVerifiedUser()
-          && exists(/databases/$(database)/documents/staff/$(request.auth.uid))
-          && staffDoc(request.auth.uid).data.active == true
-          && staffDoc(request.auth.uid).data.role == 'halwai'
+    function isShopOwner(shopId) {
+      return isVerifiedUser()
+        && (
+          (shopExists(shopId) && shopDoc(shopId).data.ownerUid == request.auth.uid)
+          || (memberExists(shopId, request.auth.uid) && memberDoc(shopId, request.auth.uid).data.active == true && memberDoc(shopId, request.auth.uid).data.role == 'owner')
+          || (shopId == 'nandini-delhi-sweets' && isLegacyStaffOwner())
         );
     }
 
-    function isCashier() {
-      return isOwner()
+    function isShopActiveStaff(shopId) {
+      return isShopOwner(shopId)
         || (
           isVerifiedUser()
+          && memberExists(shopId, request.auth.uid)
+          && memberDoc(shopId, request.auth.uid).data.active == true
+        )
+        || (
+          shopId == 'nandini-delhi-sweets'
+          && isVerifiedUser()
           && exists(/databases/$(database)/documents/staff/$(request.auth.uid))
           && staffDoc(request.auth.uid).data.active == true
-          && staffDoc(request.auth.uid).data.role == 'cashier'
         );
     }
 
-    function shopExists(shopId) {
-      return exists(/databases/$(database)/documents/shops/$(shopId));
+    function isShopHalwai(shopId) {
+      return isShopOwner(shopId)
+        || (
+          isVerifiedUser()
+          && memberExists(shopId, request.auth.uid)
+          && memberDoc(shopId, request.auth.uid).data.active == true
+          && memberDoc(shopId, request.auth.uid).data.role in ['halwai', 'branch_manager']
+        )
+        || (
+          shopId == 'nandini-delhi-sweets'
+          && isVerifiedUser()
+          && exists(/databases/$(database)/documents/staff/$(request.auth.uid))
+          && staffDoc(request.auth.uid).data.active == true
+          && staffDoc(request.auth.uid).data.role in ['halwai', 'branch_manager']
+        );
+    }
+
+    function isShopCashier(shopId) {
+      return isShopOwner(shopId)
+        || (
+          isVerifiedUser()
+          && memberExists(shopId, request.auth.uid)
+          && memberDoc(shopId, request.auth.uid).data.active == true
+          && memberDoc(shopId, request.auth.uid).data.role in ['cashier', 'branch_manager']
+        )
+        || (
+          shopId == 'nandini-delhi-sweets'
+          && isVerifiedUser()
+          && exists(/databases/$(database)/documents/staff/$(request.auth.uid))
+          && staffDoc(request.auth.uid).data.active == true
+          && staffDoc(request.auth.uid).data.role in ['cashier', 'branch_manager']
+        );
+    }
+
+    function hasMatchingPendingInvite(shopId, inviteId, role, branchId) {
+      return isVerifiedUser()
+        && isValidId(inviteId)
+        && role in ['branch_manager', 'cashier', 'halwai']
+        && exists(/databases/$(database)/documents/shops/$(shopId)/invites/$(inviteId))
+        && get(/databases/$(database)/documents/shops/$(shopId)/invites/$(inviteId)).data.status == 'PENDING'
+        && get(/databases/$(database)/documents/shops/$(shopId)/invites/$(inviteId)).data.email == request.auth.token.email.lower()
+        && get(/databases/$(database)/documents/shops/$(shopId)/invites/$(inviteId)).data.role == role
+        && get(/databases/$(database)/documents/shops/$(shopId)/invites/$(inviteId)).data.branchId == branchId;
+    }
+
+    // List-safe authorization (no get()/exists() calls)
+    function canListShopDoc(shopId) {
+      return isVerifiedUser()
+        && (
+          resource.data.ownerUid == request.auth.uid
+          || request.auth.uid in resource.data.authorizedUids
+          || (shopId == 'nandini-delhi-sweets' && isLegacyDefaultOwner())
+        );
     }
 
     // =========================================================================
@@ -142,17 +211,59 @@ service cloud.firestore {
           'authorizedUids', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'displayName', 'role', 'branchId', 'active',
+          'uid', 'displayName', 'role', 'branchId', 'active', 'inviteId',
           'authorizedUids', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && isValidStr(data.displayName, 1, 100)
-        && data.role in ['owner', 'cashier', 'halwai']
-        && data.branchId in ['ALL', 'MAIN', 'BRANCH_A', 'BRANCH_B']
+        && data.role in ['owner', 'branch_manager', 'cashier', 'halwai']
+        && (data.branchId == 'ALL' || isValidBranchId(data.branchId))
         && data.active is bool
+        && isValidOptStr(data, 'inviteId', 128)
         && isValidAuthList(data.authorizedUids)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidShopMember(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'role', 'branchId', 'active',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'role', 'branchId', 'active',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && isValidStr(data.displayName, 1, 100)
+        && data.role in ['owner', 'branch_manager', 'cashier', 'halwai']
+        && (data.branchId == 'ALL' || isValidBranchId(data.branchId))
+        && data.active is bool
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidStaffInvite(data) {
+      return data.keys().hasAll([
+          'id', 'email', 'displayName', 'role', 'branchId', 'status',
+          'invitedAt', 'invitedBy', 'ownerUid', 'authorizedUids',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'email', 'displayName', 'role', 'branchId', 'phone', 'status',
+          'acceptedUid', 'invitedAt', 'invitedBy', 'ownerUid', 'authorizedUids',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.email, 3, 160)
+        && isValidStr(data.displayName, 1, 100)
+        && data.role in ['owner', 'branch_manager', 'cashier', 'halwai']
+        && (data.branchId == 'ALL' || isValidBranchId(data.branchId))
+        && isValidOptStr(data, 'phone', 32)
+        && data.status in ['PENDING', 'ACTIVE', 'REVOKED']
+        && isValidOptStr(data, 'acceptedUid', 128)
+        && isValidStr(data.invitedAt, 8, 32)
+        && isValidStr(data.invitedBy, 1, 100)
+        && hasValidBaseMeta(data);
     }
 
     function isValidStaffPrivateProfile(data) {
@@ -171,11 +282,23 @@ service cloud.firestore {
           'authorizedUids', 'seeded', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'shopId', 'firmName', 'todayDate', 'ownerUid',
-          'authorizedUids', 'seeded', 'createdAt', 'updatedAt'
+          'shopId', 'firmName', 'shopGstin', 'fssaiNo', 'upiVpa',
+          'shopPhone', 'shopAddress', 'invoicePrefix', 'nextInvoiceNumber', 'isLiveMode',
+          'taxScheme', 'compositionTaxRatePct',
+          'todayDate', 'ownerUid', 'authorizedUids', 'seeded', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.shopId)
         && isValidStr(data.firmName, 1, 120)
+        && isValidOptStr(data, 'shopGstin', 24)
+        && isValidOptStr(data, 'fssaiNo', 24)
+        && isValidOptStr(data, 'upiVpa', 100)
+        && isValidOptStr(data, 'shopPhone', 32)
+        && isValidOptStr(data, 'shopAddress', 240)
+        && isValidOptStr(data, 'invoicePrefix', 16)
+        && (!('nextInvoiceNumber' in data) || (data.nextInvoiceNumber is number && data.nextInvoiceNumber >= 1))
+        && (!('isLiveMode' in data) || data.isLiveMode is bool)
+        && (!('taxScheme' in data) || data.taxScheme in ['REGULAR_5_PCT', 'COMPOSITION_SCHEME'])
+        && isValidOptNum(data, 'compositionTaxRatePct')
         && isValidStr(data.todayDate, 10, 10)
         && data.todayDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && data.seeded is bool
@@ -258,23 +381,31 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'sku', 'name', 'hindiName', 'category', 'sellingPricePerKg',
+          'pricePerPieceINR', 'piecesPerKg', 'defaultSaleUnit',
           'shelfLifeDays', 'storageType', 'yesterdaySalesKg', 'avg7DaySalesKg',
-          'avg15DaySalesKg', 'avg30DaySalesKg', 'imageUrl',
+          'avg15DaySalesKg', 'avg30DaySalesKg', 'description', 'imageUrl',
+          'isChhattisgarhi', 'isFeatured',
           'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidStr(data.sku, 1, 40)
         && isValidStr(data.name, 1, 100)
         && isValidStr(data.hindiName, 1, 100)
-        && data.category in ['MILK_SWEET', 'CASHEW_GHEE', 'FESTIVE_LADOO', 'BENGALI_SYRUP']
+        && data.category in ['MILK_SWEET', 'CASHEW_GHEE', 'FESTIVE_LADOO', 'BENGALI_SYRUP', 'CHHATTISGARHI']
         && data.sellingPricePerKg is number && data.sellingPricePerKg >= 0
+        && isValidOptNum(data, 'pricePerPieceINR')
+        && isValidOptNum(data, 'piecesPerKg')
+        && (!('defaultSaleUnit' in data) || data.defaultSaleUnit in ['kg', 'pcs'])
         && data.shelfLifeDays is number && data.shelfLifeDays >= 1
         && data.storageType in ['CHILLED_4C', 'AMBIENT_COOL', 'SYRUP_TRAY']
         && data.yesterdaySalesKg is number
         && data.avg7DaySalesKg is number
         && data.avg15DaySalesKg is number
         && data.avg30DaySalesKg is number
+        && isValidOptStr(data, 'description', 320)
         && isValidOptStr(data, 'imageUrl', 500)
+        && isValidOptBool(data, 'isChhattisgarhi')
+        && isValidOptBool(data, 'isFeatured')
         && hasValidBaseMeta(data);
     }
 
@@ -449,16 +580,17 @@ service cloud.firestore {
           'createdByUid', 'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'timestamp', 'branchId', 'channel', 'customerName',
+          'id', 'timestamp', 'branchId', 'channel', 'customerId', 'customerName',
           'customerPhone', 'campaignId', 'items', 'subtotalINR', 'discountINR',
-          'gstINR', 'deliveryAndPackagingExtraINR', 'totalINR', 'paymentMethod',
-          'cashier', 'createdByUid', 'ownerUid', 'authorizedUids',
-          'createdAt', 'updatedAt'
+          'gstINR', 'taxScheme', 'deliveryAndPackagingExtraINR', 'totalINR',
+          'paymentMethod', 'paidINR', 'udhaarDueINR', 'cashier',
+          'createdByUid', 'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidStr(data.timestamp, 1, 32)
         && isValidBranchId(data.branchId)
         && data.channel in ['COUNTER', 'BULK_WEDDING', 'ONLINE_DELIVERY']
+        && isValidOptStr(data, 'customerId', 64)
         && isValidStr(data.customerName, 1, 100)
         && isValidOptStr(data, 'customerPhone', 32)
         && isValidOptStr(data, 'campaignId', 64)
@@ -466,9 +598,12 @@ service cloud.firestore {
         && data.subtotalINR is number && data.subtotalINR >= 0
         && data.discountINR is number && data.discountINR >= 0
         && data.gstINR is number && data.gstINR >= 0
+        && (!('taxScheme' in data) || data.taxScheme in ['REGULAR_5_PCT', 'COMPOSITION_SCHEME'])
         && data.deliveryAndPackagingExtraINR is number && data.deliveryAndPackagingExtraINR >= 0
         && data.totalINR is number && data.totalINR >= 0
-        && data.paymentMethod in ['UPI', 'CASH', 'CARD', 'BANK_TRANSFER']
+        && data.paymentMethod in ['UPI', 'CASH', 'CARD', 'BANK_TRANSFER', 'UDHAAR']
+        && isValidOptNum(data, 'paidINR')
+        && isValidOptNum(data, 'udhaarDueINR')
         && isValidStr(data.cashier, 1, 80)
         && isValidId(data.createdByUid)
         && hasValidBaseMeta(data);
@@ -565,6 +700,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'name', 'phone', 'segment', 'totalOrders', 'lifetimeSpendINR',
           'loyaltyPoints', 'favoriteProduct', 'preferredBranchId',
+          'udhaarBalanceINR', 'creditLimitINR',
           'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -576,6 +712,8 @@ service cloud.firestore {
         && data.loyaltyPoints is number && data.loyaltyPoints >= 0
         && isValidStr(data.favoriteProduct, 1, 100)
         && isValidBranchId(data.preferredBranchId)
+        && isValidOptNum(data, 'udhaarBalanceINR')
+        && isValidOptNum(data, 'creditLimitINR')
         && hasValidBaseMeta(data);
     }
 
@@ -592,7 +730,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'date', 'closedAt', 'branchId', 'shiftLabel', 'closedBy',
           'openingCashFloatINR', 'expectedCashSalesINR', 'expectedUpiINR',
-          'expectedCardINR', 'expectedBankTransferINR', 'cashExpensesINR',
+          'expectedCardINR', 'expectedBankTransferINR', 'expectedUdhaarINR', 'cashExpensesINR',
           'expectedDrawerCashINR', 'countedCashINR', 'countedUpiINR',
           'countedCardINR', 'cashVarianceINR', 'digitalVarianceINR',
           'totalSalesINR', 'totalGstINR', 'invoiceCount', 'status', 'notes',
@@ -609,6 +747,7 @@ service cloud.firestore {
         && data.expectedUpiINR is number && data.expectedUpiINR >= 0
         && data.expectedCardINR is number && data.expectedCardINR >= 0
         && data.expectedBankTransferINR is number && data.expectedBankTransferINR >= 0
+        && isValidOptNum(data, 'expectedUdhaarINR')
         && data.cashExpensesINR is number && data.cashExpensesINR >= 0
         && data.expectedDrawerCashINR is number
         && data.countedCashINR is number && data.countedCashINR >= 0
@@ -625,13 +764,146 @@ service cloud.firestore {
         && hasValidBaseMeta(data);
     }
 
+    function isValidUdhaarTransaction(data) {
+      return data.keys().hasAll([
+          'id', 'customerId', 'customerName', 'customerPhone', 'branchId',
+          'date', 'timestamp', 'type', 'amountINR', 'note', 'actor',
+          'createdByUid', 'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'customerId', 'customerName', 'customerPhone', 'branchId',
+          'date', 'timestamp', 'type', 'amountINR', 'paymentMode', 'invoiceId',
+          'note', 'actor', 'createdByUid', 'ownerUid', 'authorizedUids',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.customerId, 1, 64)
+        && isValidStr(data.customerName, 1, 100)
+        && isValidStr(data.customerPhone, 3, 32)
+        && isValidBranchId(data.branchId)
+        && isValidStr(data.date, 8, 16)
+        && isValidStr(data.timestamp, 1, 32)
+        && data.type in ['CREDIT_BILL', 'PAYMENT_RECEIVED']
+        && data.amountINR is number && data.amountINR > 0
+        && (!('paymentMode' in data) || data.paymentMode in ['CASH', 'UPI', 'CARD', 'BANK_TRANSFER'])
+        && isValidOptStr(data, 'invoiceId', 64)
+        && isValidStr(data.note, 0, 280)
+        && isValidStr(data.actor, 1, 80)
+        && isValidId(data.createdByUid)
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidGwalaProfile(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'phone', 'village', 'milkType',
+          'ratePerLitreINR', 'active',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'phone', 'village', 'milkType',
+          'ratePerLitreINR', 'active',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.name, 1, 100)
+        && isValidStr(data.phone, 3, 32)
+        && isValidStr(data.village, 1, 100)
+        && data.milkType in ['BUFFALO', 'COW', 'MIXED']
+        && data.ratePerLitreINR is number && data.ratePerLitreINR > 0
+        && data.active is bool
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidMilkDeliveryEntry(data) {
+      return data.keys().hasAll([
+          'id', 'date', 'shift', 'gwalaId', 'gwalaName', 'branchId',
+          'litres', 'fatPct', 'snfPct', 'ratePerLitreINR', 'amountINR',
+          'qualityStatus', 'createdByUid', 'ownerUid', 'authorizedUids',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'date', 'shift', 'gwalaId', 'gwalaName', 'branchId',
+          'litres', 'fatPct', 'snfPct', 'ratePerLitreINR', 'amountINR',
+          'qualityStatus', 'note', 'createdByUid', 'ownerUid', 'authorizedUids',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.date, 8, 16)
+        && data.shift in ['MORNING', 'EVENING']
+        && isValidStr(data.gwalaId, 1, 64)
+        && isValidStr(data.gwalaName, 1, 100)
+        && isValidBranchId(data.branchId)
+        && data.litres is number && data.litres > 0
+        && data.fatPct is number && data.fatPct >= 0 && data.fatPct <= 15
+        && data.snfPct is number && data.snfPct >= 0 && data.snfPct <= 15
+        && data.ratePerLitreINR is number && data.ratePerLitreINR > 0
+        && data.amountINR is number && data.amountINR >= 0
+        && data.qualityStatus in ['ACCEPTED', 'LOW_FAT_DEDUCTION']
+        && isValidOptStr(data, 'note', 240)
+        && isValidId(data.createdByUid)
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidGwalaPayoutEntry(data) {
+      return data.keys().hasAll([
+          'id', 'date', 'gwalaId', 'gwalaName', 'amountINR', 'paymentMode',
+          'actor', 'createdByUid', 'ownerUid', 'authorizedUids',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'date', 'gwalaId', 'gwalaName', 'amountINR', 'paymentMode',
+          'note', 'actor', 'createdByUid', 'ownerUid', 'authorizedUids',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.date, 8, 16)
+        && isValidStr(data.gwalaId, 1, 64)
+        && isValidStr(data.gwalaName, 1, 100)
+        && data.amountINR is number && data.amountINR > 0
+        && data.paymentMode in ['CASH', 'UPI', 'CARD', 'BANK_TRANSFER']
+        && isValidOptStr(data, 'note', 240)
+        && isValidStr(data.actor, 1, 80)
+        && isValidId(data.createdByUid)
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidStorefrontOrder(data) {
+      return data.keys().hasAll([
+          'id', 'orderCode', 'createdAtLabel', 'type', 'customerName', 'customerPhone',
+          'branchId', 'deliveryDate', 'itemsSummary',
+          'estimatedTotalINR', 'status', 'ownerUid', 'authorizedUids',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orderCode', 'createdAtLabel', 'type', 'customerName', 'customerPhone',
+          'branchId', 'deliveryDate', 'itemsSummary', 'estimatedTotalINR',
+          'giftBoxType', 'guestCount', 'note',
+          'status', 'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.orderCode, 1, 32)
+        && isValidStr(data.createdAtLabel, 1, 32)
+        && data.type in ['ONLINE_ORDER', 'GIFT_BOX', 'WEDDING_ENQUIRY']
+        && isValidStr(data.customerName, 1, 100)
+        && isValidStr(data.customerPhone, 5, 32)
+        && isValidBranchId(data.branchId)
+        && isValidStr(data.deliveryDate, 8, 16)
+        && isValidStr(data.itemsSummary, 1, 400)
+        && data.estimatedTotalINR is number && data.estimatedTotalINR >= 0
+        && isValidOptStr(data, 'giftBoxType', 64)
+        && isValidOptNum(data, 'guestCount')
+        && isValidOptStr(data, 'note', 320)
+        && data.status in ['NEW', 'CONFIRMED', 'DISPATCHED', 'PREPARING', 'COMPLETED']
+        && hasValidBaseMeta(data);
+    }
+
     // =========================================================================
-    // Staff Directory & Split PII Isolation
+    // Legacy Staff Directory & Split PII Isolation
     // =========================================================================
     match /staff/{uid} {
-      allow get: if isVerifiedUser() && isValidId(uid) && (request.auth.uid == uid || isOwner());
+      allow get: if isVerifiedUser() && isValidId(uid) && (request.auth.uid == uid || isLegacyStaffOwner());
       allow list: if isVerifiedUser() && (
-        isBootstrappedOwner()
+        isLegacyDefaultOwner()
         || resource.data.uid == request.auth.uid
         || request.auth.uid in resource.data.authorizedUids
       );
@@ -641,8 +913,14 @@ service cloud.firestore {
         && incoming().uid == uid
         && hasValidCreateTimestamps()
         && (
-          isOwner()
-          || (isBootstrappedOwner() && request.auth.uid == uid && incoming().role == 'owner')
+          isLegacyStaffOwner()
+          || (isLegacyDefaultOwner() && request.auth.uid == uid && incoming().role == 'owner')
+          || (
+            request.auth.uid == uid
+            && incoming().active == true
+            && 'inviteId' in incoming()
+            && hasMatchingPendingInvite('nandini-delhi-sweets', incoming().inviteId, incoming().role, incoming().branchId)
+          )
         );
       allow update: if isVerifiedUser()
         && isValidId(uid)
@@ -651,13 +929,13 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'branchId', 'active', 'authorizedUids', 'updatedAt']))
+          (isLegacyStaffOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'branchId', 'active', 'authorizedUids', 'updatedAt']))
           || (request.auth.uid == uid && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
         );
-      allow delete: if isVerifiedUser() && isValidId(uid) && isOwner() && uid != request.auth.uid;
+      allow delete: if isVerifiedUser() && isValidId(uid) && isLegacyStaffOwner() && uid != request.auth.uid;
 
       match /private/{docId} {
-        allow get: if isVerifiedUser() && isValidId(uid) && docId == 'profile' && (request.auth.uid == uid || isOwner());
+        allow get: if isVerifiedUser() && isValidId(uid) && docId == 'profile' && (request.auth.uid == uid || isLegacyStaffOwner());
         allow list: if false;
         allow create: if isVerifiedUser()
           && isValidId(uid)
@@ -665,7 +943,7 @@ service cloud.firestore {
           && isValidStaffPrivateProfile(incoming())
           && incoming().uid == uid
           && hasValidCreateTimestamps()
-          && (request.auth.uid == uid || isOwner());
+          && (request.auth.uid == uid || isLegacyStaffOwner());
         allow update: if isVerifiedUser()
           && isValidId(uid)
           && docId == 'profile'
@@ -673,82 +951,144 @@ service cloud.firestore {
           && incoming().uid == existing().uid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && (request.auth.uid == uid || isOwner())
+          && (request.auth.uid == uid || isLegacyStaffOwner())
           && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'updatedAt']);
-        allow delete: if isVerifiedUser() && isValidId(uid) && docId == 'profile' && isOwner();
+        allow delete: if isVerifiedUser() && isValidId(uid) && docId == 'profile' && isLegacyStaffOwner();
       }
     }
 
     // =========================================================================
-    // Tenant Shop Root & 13 ERP Subcollections (Master Gate Enforced)
+    // Multi-Shop Root & All ERP Subcollections (Any Verified User Can Own a Shop)
     // =========================================================================
     match /shops/{shopId} {
-      allow get: if isVerifiedUser() && isValidId(shopId) && isActiveStaff();
-      allow list: if isVerifiedUser() && (
-        isBootstrappedOwner()
-        || request.auth.uid in resource.data.authorizedUids
-      );
+      allow get: if isVerifiedUser() && isValidId(shopId) && isShopActiveStaff(shopId);
+      allow list: if canListShopDoc(shopId);
+      // Multi-shop SaaS ownership: any verified user can create & own a new shop workspace!
       allow create: if isVerifiedUser()
         && isValidId(shopId)
         && isValidShopWorkspace(incoming())
         && incoming().shopId == shopId
         && incoming().ownerUid == request.auth.uid
+        && request.auth.uid in incoming().authorizedUids
         && hasValidCreateTimestamps()
-        && isOwner();
+        && (shopId != 'nandini-delhi-sweets' || isLegacyStaffOwner());
       allow update: if isVerifiedUser()
         && isValidId(shopId)
         && isValidShopWorkspace(incoming())
         && incoming().shopId == existing().shopId
         && hasValidUpdateTimestamps()
-        && isOwner()
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'firmName', 'todayDate', 'authorizedUids', 'seeded', 'updatedAt'
-        ]);
+        && (
+          (
+            isShopOwner(shopId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'firmName', 'shopGstin', 'fssaiNo', 'upiVpa', 'shopPhone', 'shopAddress',
+              'invoicePrefix', 'nextInvoiceNumber', 'isLiveMode',
+              'taxScheme', 'compositionTaxRatePct',
+              'todayDate', 'authorizedUids', 'seeded', 'updatedAt'
+            ])
+          )
+          || (
+            isShopCashier(shopId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['nextInvoiceNumber', 'updatedAt'])
+          )
+        );
       allow delete: if false;
 
+      match /members/{uid} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(uid) && shopExists(shopId) && (request.auth.uid == uid || isShopOwner(shopId));
+        allow list: if canListShopDoc(shopId);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(uid) && isValidShopMember(incoming()) && incoming().uid == uid && hasValidCreateTimestamps() && shopExists(shopId) && isShopOwner(shopId);
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(uid) && isValidShopMember(incoming()) && incoming().uid == existing().uid && hasValidUpdateTimestamps() && shopExists(shopId) && isShopOwner(shopId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'branchId', 'active', 'authorizedUids', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(uid) && shopExists(shopId) && isShopOwner(shopId) && uid != request.auth.uid;
+      }
+
+      match /invites/{inviteId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(inviteId) && shopExists(shopId) && (
+          isShopOwner(shopId)
+          || resource.data.email == request.auth.token.email.lower()
+        );
+        allow list: if isVerifiedUser() && (
+          resource.data.ownerUid == request.auth.uid
+          || (shopId == 'nandini-delhi-sweets' && isLegacyDefaultOwner())
+        );
+        allow create: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(inviteId)
+          && isValidStaffInvite(incoming())
+          && incoming().id == inviteId
+          && hasValidCreateTimestamps()
+          && shopExists(shopId)
+          && isShopOwner(shopId);
+        allow update: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(inviteId)
+          && isValidStaffInvite(incoming())
+          && incoming().id == existing().id
+          && incoming().email == existing().email
+          && hasValidUpdateTimestamps()
+          && shopExists(shopId)
+          && (
+            (isShopOwner(shopId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'branchId', 'phone', 'status', 'acceptedUid', 'authorizedUids', 'updatedAt']))
+            || (
+              existing().status == 'PENDING'
+              && existing().email == request.auth.token.email.lower()
+              && incoming().status == 'ACTIVE'
+              && incoming().acceptedUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedUid', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(inviteId) && shopExists(shopId) && isShopOwner(shopId);
+      }
+
       match /branches/{branchId} {
-        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(branchId) && shopExists(shopId) && isActiveStaff();
-        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
-        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(branchId) && isValidBranch(incoming()) && incoming().id == branchId && hasValidCreateTimestamps() && shopExists(shopId) && isOwner();
-        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(branchId) && isValidBranch(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && isOwner()
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidBranchId(branchId) && shopExists(shopId) && isShopActiveStaff(shopId);
+        allow list: if canListShopDoc(shopId);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidBranchId(branchId) && isValidBranch(incoming()) && incoming().id == branchId && hasValidCreateTimestamps() && shopExists(shopId) && isShopOwner(shopId);
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidBranchId(branchId) && isValidBranch(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && isShopOwner(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'location', 'type', 'manager', 'dailyOverheadINR', 'monthlyRentINR', 'authorizedUids', 'updatedAt']);
-        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(branchId) && shopExists(shopId) && isOwner();
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidBranchId(branchId) && shopExists(shopId) && isShopOwner(shopId);
       }
 
       match /rawMaterials/{materialId} {
-        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(materialId) && shopExists(shopId) && isActiveStaff();
-        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
-        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(materialId) && isValidRawMaterial(incoming()) && incoming().id == materialId && hasValidCreateTimestamps() && shopExists(shopId) && isOwner();
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(materialId) && shopExists(shopId) && isShopActiveStaff(shopId);
+        allow list: if canListShopDoc(shopId);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(materialId) && isValidRawMaterial(incoming()) && incoming().id == materialId && hasValidCreateTimestamps() && shopExists(shopId) && isShopOwner(shopId);
         allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(materialId) && isValidRawMaterial(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && (
-          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'category', 'unit', 'costPerUnitINR', 'reorderLevel', 'safetyBuffer', 'preferredSupplierId', 'authorizedUids', 'updatedAt']))
-          || (isHalwai() && incoming().diff(existing()).affectedKeys().hasOnly(['costPerUnitINR', 'updatedAt']))
+          (isShopOwner(shopId) && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'category', 'unit', 'costPerUnitINR', 'reorderLevel', 'safetyBuffer', 'preferredSupplierId', 'authorizedUids', 'updatedAt']))
+          || (isShopHalwai(shopId) && incoming().diff(existing()).affectedKeys().hasOnly(['costPerUnitINR', 'updatedAt']))
         );
-        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(materialId) && shopExists(shopId) && isOwner();
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(materialId) && shopExists(shopId) && isShopOwner(shopId);
       }
 
       match /suppliers/{supplierId} {
-        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(supplierId) && shopExists(shopId) && isActiveStaff();
-        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
-        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(supplierId) && isValidSupplier(incoming()) && incoming().id == supplierId && hasValidCreateTimestamps() && shopExists(shopId) && isOwner();
-        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(supplierId) && isValidSupplier(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && isOwner()
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(supplierId) && shopExists(shopId) && isShopActiveStaff(shopId);
+        allow list: if canListShopDoc(shopId);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(supplierId) && isValidSupplier(incoming()) && incoming().id == supplierId && hasValidCreateTimestamps() && shopExists(shopId) && isShopOwner(shopId);
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(supplierId) && isValidSupplier(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && isShopOwner(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'city', 'category', 'phone', 'onTimeRatePct', 'qualityScorePct', 'paymentTerms', 'authorizedUids', 'updatedAt']);
-        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(supplierId) && shopExists(shopId) && isOwner();
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(supplierId) && shopExists(shopId) && isShopOwner(shopId);
       }
 
       match /products/{productId} {
-        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(productId) && shopExists(shopId) && isActiveStaff();
-        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
-        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(productId) && isValidProduct(incoming()) && incoming().id == productId && hasValidCreateTimestamps() && shopExists(shopId) && isOwner();
-        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(productId) && isValidProduct(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && isOwner()
-          && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'hindiName', 'category', 'sellingPricePerKg', 'shelfLifeDays', 'storageType', 'yesterdaySalesKg', 'avg7DaySalesKg', 'avg15DaySalesKg', 'avg30DaySalesKg', 'imageUrl', 'authorizedUids', 'updatedAt']);
-        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(productId) && shopExists(shopId) && isOwner();
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(productId) && shopExists(shopId) && isShopActiveStaff(shopId);
+        allow list: if canListShopDoc(shopId);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(productId) && isValidProduct(incoming()) && incoming().id == productId && hasValidCreateTimestamps() && shopExists(shopId) && isShopOwner(shopId);
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(productId) && isValidProduct(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && isShopOwner(shopId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'sku', 'name', 'hindiName', 'category', 'sellingPricePerKg', 'pricePerPieceINR',
+            'piecesPerKg', 'defaultSaleUnit', 'shelfLifeDays', 'storageType', 'yesterdaySalesKg',
+            'avg7DaySalesKg', 'avg15DaySalesKg', 'avg30DaySalesKg', 'description', 'imageUrl',
+            'isChhattisgarhi', 'isFeatured', 'authorizedUids', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(productId) && shopExists(shopId) && isShopOwner(shopId);
       }
 
       match /recipes/{recipeId} {
-        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(recipeId) && shopExists(shopId) && isActiveStaff();
-        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
-        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(recipeId) && isValidRecipe(incoming()) && incoming().id == recipeId && hasValidCreateTimestamps() && shopExists(shopId) && isOwner();
-        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(recipeId) && isValidRecipe(incoming()) && incoming().id == existing().id && incoming().productId == existing().productId && hasValidUpdateTimestamps() && shopExists(shopId) && isOwner()
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(recipeId) && shopExists(shopId) && isShopActiveStaff(shopId);
+        allow list: if canListShopDoc(shopId);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(recipeId) && isValidRecipe(incoming()) && incoming().id == recipeId && hasValidCreateTimestamps() && shopExists(shopId) && isShopOwner(shopId);
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(recipeId) && isValidRecipe(incoming()) && incoming().id == existing().id && incoming().productId == existing().productId && hasValidUpdateTimestamps() && shopExists(shopId) && isShopOwner(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'version', 'standardBatchOutputKg', 'expectedCookingLossPct', 'expectedDurationMin',
             'locked', 'labourCostPerKg', 'fuelElectricityPerKg', 'packagingCostPerKg',
@@ -756,12 +1096,12 @@ service cloud.firestore {
             'processSteps', 'qualityStandards', 'controlThresholds', 'versionHistory',
             'authorizedUids', 'updatedAt'
           ]);
-        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(recipeId) && shopExists(shopId) && isOwner();
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(recipeId) && shopExists(shopId) && isShopOwner(shopId);
       }
 
       match /ledger/{entryId} {
-        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(entryId) && shopExists(shopId) && isActiveStaff();
-        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(entryId) && shopExists(shopId) && isShopActiveStaff(shopId);
+        allow list: if canListShopDoc(shopId);
         allow create: if isVerifiedUser()
           && isValidId(shopId)
           && isValidId(entryId)
@@ -771,18 +1111,17 @@ service cloud.firestore {
           && hasValidCreateTimestamps()
           && shopExists(shopId)
           && (
-            isOwner()
-            || (isHalwai() && incoming().type in ['PURCHASE_RECEIPT', 'PRODUCTION_CONSUMPTION', 'PRODUCTION_OUTPUT', 'TRANSFER_OUT', 'WASTAGE'])
-            || (isCashier() && incoming().type in ['SALE', 'RETURN', 'TRANSFER_IN', 'TRANSIT_LOSS', 'WASTAGE'])
+            isShopOwner(shopId)
+            || (isShopHalwai(shopId) && incoming().type in ['PURCHASE_RECEIPT', 'PRODUCTION_CONSUMPTION', 'PRODUCTION_OUTPUT', 'TRANSFER_OUT', 'WASTAGE'])
+            || (isShopCashier(shopId) && incoming().type in ['SALE', 'RETURN', 'TRANSFER_IN', 'TRANSIT_LOSS', 'WASTAGE'])
           );
-        // Append-only ledger: never mutable after creation
         allow update: if false;
-        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(entryId) && shopExists(shopId) && isOwner();
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(entryId) && shopExists(shopId) && isShopOwner(shopId);
       }
 
       match /batches/{batchId} {
-        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(batchId) && shopExists(shopId) && isActiveStaff();
-        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(batchId) && shopExists(shopId) && isShopActiveStaff(shopId);
+        allow list: if canListShopDoc(shopId);
         allow create: if isVerifiedUser()
           && isValidId(shopId)
           && isValidId(batchId)
@@ -791,7 +1130,7 @@ service cloud.firestore {
           && incoming().createdByUid == request.auth.uid
           && hasValidCreateTimestamps()
           && shopExists(shopId)
-          && isHalwai();
+          && isShopHalwai(shopId);
         allow update: if isVerifiedUser()
           && isValidId(shopId)
           && isValidId(batchId)
@@ -801,17 +1140,15 @@ service cloud.firestore {
           && hasValidUpdateTimestamps()
           && shopExists(shopId)
           && (
-            // Tier 1: Owner override & review approval
-            (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['reviewStatus', 'supervisorNote', 'supervisorName', 'stageMeasurements', 'processDeviationNote', 'status', 'authorizedUids', 'updatedAt']))
-            // Tier 2: Halwai stage measurement & deviation update (blocked once APPROVED)
-            || (isHalwai() && (!('reviewStatus' in existing()) || existing().reviewStatus != 'APPROVED') && incoming().diff(existing()).affectedKeys().hasOnly(['stageMeasurements', 'processDeviationNote', 'supervisorNote', 'updatedAt']))
+            (isShopOwner(shopId) && incoming().diff(existing()).affectedKeys().hasOnly(['reviewStatus', 'supervisorNote', 'supervisorName', 'stageMeasurements', 'processDeviationNote', 'status', 'authorizedUids', 'updatedAt']))
+            || (isShopHalwai(shopId) && (!('reviewStatus' in existing()) || existing().reviewStatus != 'APPROVED') && incoming().diff(existing()).affectedKeys().hasOnly(['stageMeasurements', 'processDeviationNote', 'supervisorNote', 'updatedAt']))
           );
-        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(batchId) && shopExists(shopId) && isOwner();
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(batchId) && shopExists(shopId) && isShopOwner(shopId);
       }
 
       match /transfers/{transferId} {
-        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(transferId) && shopExists(shopId) && isActiveStaff();
-        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(transferId) && shopExists(shopId) && isShopActiveStaff(shopId);
+        allow list: if canListShopDoc(shopId);
         allow create: if isVerifiedUser()
           && isValidId(shopId)
           && isValidId(transferId)
@@ -820,7 +1157,7 @@ service cloud.firestore {
           && incoming().createdByUid == request.auth.uid
           && hasValidCreateTimestamps()
           && shopExists(shopId)
-          && isActiveStaff();
+          && isShopActiveStaff(shopId);
         allow update: if isVerifiedUser()
           && isValidId(shopId)
           && isValidId(transferId)
@@ -830,19 +1167,16 @@ service cloud.firestore {
           && hasValidUpdateTimestamps()
           && shopExists(shopId)
           && (
-            // Tier 1: Owner full dispatch & reconciliation override
-            (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dispatchedQtyKg', 'receivedQtyKg', 'shortageOrDamageKg', 'approvedBy', 'receivedBy', 'disputeNote', 'authorizedUids', 'updatedAt']))
-            // Tier 2a: Halwai dispatching a requested transfer
-            || (isHalwai() && existing().status == 'REQUESTED' && incoming().status == 'DISPATCHED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dispatchedQtyKg', 'approvedBy', 'updatedAt']))
-            // Tier 2b: Cashier receiving a dispatched manifest (blocked once RECONCILED)
-            || (isCashier() && existing().status != 'RECONCILED' && incoming().status in ['RECEIVED', 'RECONCILED', 'DISPUTED'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receivedQtyKg', 'shortageOrDamageKg', 'receivedBy', 'disputeNote', 'updatedAt']))
+            (isShopOwner(shopId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dispatchedQtyKg', 'receivedQtyKg', 'shortageOrDamageKg', 'approvedBy', 'receivedBy', 'disputeNote', 'authorizedUids', 'updatedAt']))
+            || (isShopHalwai(shopId) && existing().status == 'REQUESTED' && incoming().status == 'DISPATCHED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dispatchedQtyKg', 'approvedBy', 'updatedAt']))
+            || (isShopCashier(shopId) && existing().status != 'RECONCILED' && incoming().status in ['RECEIVED', 'RECONCILED', 'DISPUTED'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receivedQtyKg', 'shortageOrDamageKg', 'receivedBy', 'disputeNote', 'updatedAt']))
           );
-        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(transferId) && shopExists(shopId) && isOwner();
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(transferId) && shopExists(shopId) && isShopOwner(shopId);
       }
 
       match /sales/{saleId} {
-        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(saleId) && shopExists(shopId) && isCashier();
-        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(saleId) && shopExists(shopId) && isShopCashier(shopId);
+        allow list: if canListShopDoc(shopId);
         allow create: if isVerifiedUser()
           && isValidId(shopId)
           && isValidId(saleId)
@@ -851,51 +1185,51 @@ service cloud.firestore {
           && incoming().createdByUid == request.auth.uid
           && hasValidCreateTimestamps()
           && shopExists(shopId)
-          && isCashier();
+          && isShopCashier(shopId);
         allow update: if false;
-        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(saleId) && shopExists(shopId) && isOwner();
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(saleId) && shopExists(shopId) && isShopOwner(shopId);
       }
 
       match /bulkOrders/{orderId} {
-        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(orderId) && shopExists(shopId) && isActiveStaff();
-        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
-        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(orderId) && isValidBulkOrder(incoming()) && incoming().id == orderId && hasValidCreateTimestamps() && shopExists(shopId) && isCashier();
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(orderId) && shopExists(shopId) && isShopActiveStaff(shopId);
+        allow list: if canListShopDoc(shopId);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(orderId) && isValidBulkOrder(incoming()) && incoming().id == orderId && hasValidCreateTimestamps() && shopExists(shopId) && isShopCashier(shopId);
         allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(orderId) && isValidBulkOrder(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && (
-          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'advancePaidINR', 'quantityKg', 'dueDate', 'authorizedUids', 'updatedAt']))
-          || ((isHalwai() || isCashier()) && existing().status != 'DELIVERED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          (isShopOwner(shopId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'advancePaidINR', 'quantityKg', 'dueDate', 'authorizedUids', 'updatedAt']))
+          || ((isShopHalwai(shopId) || isShopCashier(shopId)) && existing().status != 'DELIVERED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
         );
-        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(orderId) && shopExists(shopId) && isOwner();
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(orderId) && shopExists(shopId) && isShopOwner(shopId);
       }
 
       match /campaigns/{campaignId} {
-        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(campaignId) && shopExists(shopId) && isActiveStaff();
-        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
-        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(campaignId) && isValidMarketingCampaign(incoming()) && incoming().id == campaignId && hasValidCreateTimestamps() && shopExists(shopId) && isOwner();
-        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(campaignId) && isValidMarketingCampaign(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && isOwner()
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(campaignId) && shopExists(shopId) && isShopActiveStaff(shopId);
+        allow list: if canListShopDoc(shopId);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(campaignId) && isValidMarketingCampaign(incoming()) && incoming().id == campaignId && hasValidCreateTimestamps() && shopExists(shopId) && isShopOwner(shopId);
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(campaignId) && isValidMarketingCampaign(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && isShopOwner(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'spendINR', 'ordersAttributed', 'revenueINR', 'productCostINR', 'otherVariableCostsINR', 'newCustomers', 'returningCustomers', 'authorizedUids', 'updatedAt']);
-        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(campaignId) && shopExists(shopId) && isOwner();
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(campaignId) && shopExists(shopId) && isShopOwner(shopId);
       }
 
       match /expenses/{expenseId} {
-        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(expenseId) && shopExists(shopId) && isOwner();
-        allow list: if isVerifiedUser() && (isBootstrappedOwner() || resource.data.ownerUid == request.auth.uid);
-        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(expenseId) && isValidExpenseRecord(incoming()) && incoming().id == expenseId && incoming().createdByUid == request.auth.uid && hasValidCreateTimestamps() && shopExists(shopId) && isOwner();
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(expenseId) && shopExists(shopId) && isShopOwner(shopId);
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || (shopId == 'nandini-delhi-sweets' && isLegacyDefaultOwner()));
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(expenseId) && isValidExpenseRecord(incoming()) && incoming().id == expenseId && incoming().createdByUid == request.auth.uid && hasValidCreateTimestamps() && shopExists(shopId) && isShopOwner(shopId);
         allow update: if false;
-        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(expenseId) && shopExists(shopId) && isOwner();
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(expenseId) && shopExists(shopId) && isShopOwner(shopId);
       }
 
       match /customers/{customerId} {
-        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(customerId) && shopExists(shopId) && isCashier();
-        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
-        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(customerId) && isValidCustomerProfile(incoming()) && incoming().id == customerId && hasValidCreateTimestamps() && shopExists(shopId) && isCashier();
-        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(customerId) && isValidCustomerProfile(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && isCashier()
-          && incoming().diff(existing()).affectedKeys().hasOnly(['totalOrders', 'lifetimeSpendINR', 'loyaltyPoints', 'favoriteProduct', 'segment', 'authorizedUids', 'updatedAt']);
-        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(customerId) && shopExists(shopId) && isOwner();
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(customerId) && shopExists(shopId) && isShopCashier(shopId);
+        allow list: if canListShopDoc(shopId);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(customerId) && isValidCustomerProfile(incoming()) && incoming().id == customerId && hasValidCreateTimestamps() && shopExists(shopId) && isShopCashier(shopId);
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(customerId) && isValidCustomerProfile(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && isShopCashier(shopId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['totalOrders', 'lifetimeSpendINR', 'loyaltyPoints', 'favoriteProduct', 'segment', 'udhaarBalanceINR', 'creditLimitINR', 'authorizedUids', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(customerId) && shopExists(shopId) && isShopOwner(shopId);
       }
 
       match /shiftClosings/{closingId} {
-        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(closingId) && shopExists(shopId) && isCashier();
-        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(closingId) && shopExists(shopId) && isShopCashier(shopId);
+        allow list: if canListShopDoc(shopId);
         allow create: if isVerifiedUser()
           && isValidId(shopId)
           && isValidId(closingId)
@@ -904,10 +1238,95 @@ service cloud.firestore {
           && incoming().createdByUid == request.auth.uid
           && hasValidCreateTimestamps()
           && shopExists(shopId)
-          && isCashier();
-        // Immutable audit Z-report record
+          && isShopCashier(shopId);
         allow update: if false;
-        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(closingId) && shopExists(shopId) && isOwner();
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(closingId) && shopExists(shopId) && isShopOwner(shopId);
+      }
+
+      // Append-only Udhaar credit sales & settlements
+      match /udhaarLedger/{txId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(txId) && shopExists(shopId) && isShopCashier(shopId);
+        allow list: if canListShopDoc(shopId);
+        allow create: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(txId)
+          && isValidUdhaarTransaction(incoming())
+          && incoming().id == txId
+          && incoming().createdByUid == request.auth.uid
+          && hasValidCreateTimestamps()
+          && shopExists(shopId)
+          && isShopCashier(shopId);
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(txId) && shopExists(shopId) && isShopOwner(shopId);
+      }
+
+      // Local Gwala (Milkman) Profiles
+      match /gwalas/{gwalaId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(gwalaId) && shopExists(shopId) && isShopActiveStaff(shopId);
+        allow list: if canListShopDoc(shopId);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(gwalaId) && isValidGwalaProfile(incoming()) && incoming().id == gwalaId && hasValidCreateTimestamps() && shopExists(shopId) && (isShopOwner(shopId) || isShopHalwai(shopId));
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(gwalaId) && isValidGwalaProfile(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && isShopOwner(shopId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'village', 'milkType', 'ratePerLitreINR', 'active', 'authorizedUids', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(gwalaId) && shopExists(shopId) && isShopOwner(shopId);
+      }
+
+      // Append-only Daily Milk Register
+      match /milkRegister/{entryId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(entryId) && shopExists(shopId) && isShopActiveStaff(shopId);
+        allow list: if canListShopDoc(shopId);
+        allow create: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(entryId)
+          && isValidMilkDeliveryEntry(incoming())
+          && incoming().id == entryId
+          && incoming().createdByUid == request.auth.uid
+          && hasValidCreateTimestamps()
+          && shopExists(shopId)
+          && (isShopOwner(shopId) || isShopHalwai(shopId));
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(entryId) && shopExists(shopId) && isShopOwner(shopId);
+      }
+
+      // Append-only Gwala Payouts (Owner only)
+      match /gwalaPayouts/{payoutId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(payoutId) && shopExists(shopId) && isShopOwner(shopId);
+        allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || (shopId == 'nandini-delhi-sweets' && isLegacyDefaultOwner()));
+        allow create: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(payoutId)
+          && isValidGwalaPayoutEntry(incoming())
+          && incoming().id == payoutId
+          && incoming().createdByUid == request.auth.uid
+          && hasValidCreateTimestamps()
+          && shopExists(shopId)
+          && isShopOwner(shopId);
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(payoutId) && shopExists(shopId) && isShopOwner(shopId);
+      }
+
+      // Customer Storefront Orders & Wedding Enquiries
+      match /storefrontOrders/{orderId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(orderId) && shopExists(shopId) && isShopActiveStaff(shopId);
+        allow list: if canListShopDoc(shopId);
+        allow create: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(orderId)
+          && isValidStorefrontOrder(incoming())
+          && incoming().id == orderId
+          && incoming().status == 'NEW'
+          && hasValidCreateTimestamps()
+          && shopExists(shopId)
+          && isShopActiveStaff(shopId);
+        allow update: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(orderId)
+          && isValidStorefrontOrder(incoming())
+          && incoming().id == existing().id
+          && hasValidUpdateTimestamps()
+          && shopExists(shopId)
+          && isShopCashier(shopId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(orderId) && shopExists(shopId) && isShopOwner(shopId);
       }
     }
   }

@@ -1,12 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  compileEscPosBytes,
-  DEFAULT_THERMAL_SETTINGS,
-  type ThermalDocumentPayload,
-  type ThermalPaperWidth,
-  type ThermalPrinterSettings,
-  type ThermalPrintJob,
+import type {
+  ThermalDocumentPayload,
+  ThermalPaperWidth,
+  ThermalPrinterSettings,
+  ThermalPrintJob,
 } from '../engine/thermalPrinter';
+
+const DEFAULT_THERMAL_SETTINGS: ThermalPrinterSettings = {
+  printerName: 'Epson TM-T82III Counter',
+  paperWidth: '80mm',
+  connectionMode: 'BROWSER_PRINT',
+  autoPrintOnSale: false,
+  autoCutPaper: true,
+  kickCashDrawerOnCash: true,
+  printCopies: 1,
+  includeUpiQr: true,
+  includeBatchTraceability: true,
+  gstin: '09AABCS1429B1Z5',
+  fssaiNo: '12724055001982',
+  shopName: 'NANDINI DELHI SWEETS',
+  headerTagline: 'Pure Desi Ghee · Fresh Daily Batches',
+  footerMessage: 'Store milk sweets at 4C. Consume before batch expiry.',
+  upiVpa: 'nandinidelhisweets@icici',
+};
 
 const SETTINGS_STORAGE_KEY = 'mithaimatrics_thermal_printer_v1';
 const QUEUE_STORAGE_KEY = 'mithaimatrics_thermal_queue_v1';
@@ -264,6 +280,7 @@ export function useThermalPrinter() {
         options?.forceCashDrawerKick ??
         Boolean(settings.kickCashDrawerOnCash && doc.isCashSale);
 
+      const { compileEscPosBytes } = await import('../engine/thermalPrinter');
       const bytes = compileEscPosBytes({
         lines: doc.lines,
         copies,
@@ -348,7 +365,7 @@ export function useThermalPrinter() {
   );
 
   const exportEscPosBinary = useCallback(
-    (
+    async (
       doc: ThermalDocumentPayload,
       options?: { paperWidth?: ThermalPaperWidth; copies?: 1 | 2; forceCashDrawerKick?: boolean }
     ) => {
@@ -358,6 +375,7 @@ export function useThermalPrinter() {
         options?.forceCashDrawerKick ??
         Boolean(settings.kickCashDrawerOnCash && doc.isCashSale);
 
+      const { compileEscPosBytes } = await import('../engine/thermalPrinter');
       const bytes = compileEscPosBytes({
         lines: doc.lines,
         copies,

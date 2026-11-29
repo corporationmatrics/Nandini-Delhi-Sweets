@@ -9,24 +9,7 @@ import {
   Scale,
   TrendingUp,
 } from 'lucide-react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  LabelList,
-  Legend,
-  Line,
-  LineChart,
-  ReferenceLine,
-  ResponsiveContainer,
-  Scatter,
-  ScatterChart,
-  Tooltip,
-  XAxis,
-  YAxis,
-  ZAxis,
-} from 'recharts';
+import { SvgBarChart, SvgLineChart, SvgScatterChart } from './SvgCharts';
 import {
   calculateStandardRecipeCost,
   computeMultiLevelProfitability,
@@ -221,25 +204,32 @@ export function CostProfitView({ state }: CostProfitViewProps) {
     [analysis.rows]
   );
 
+  const activeChartRows = useMemo(() => {
+    const active = analysis.rows.filter(
+      (r) => r.netRevenueINR > 0 || r.soldQtyKg > 0 || r.wastedQtyKg > 0
+    );
+    return (active.length > 0 ? active : analysis.rows).slice(0, 8);
+  }, [analysis.rows]);
+
   const revVsProfitChartData = useMemo(
     () =>
-      analysis.rows.map((r) => ({
+      activeChartRows.map((r) => ({
         name: shortSweetLabel(r.productName),
         fullName: r.productName,
         revenue: revChartMode === 'total' ? r.netRevenueINR : r.sellingPricePerKg,
         contribution: revChartMode === 'total' ? r.totalContributionINR : r.contributionMarginPerKg,
         profit: revChartMode === 'total' ? r.totalRealizedProfitINR : r.realizedProfitPerKg,
       })),
-    [analysis.rows, revChartMode]
+    [activeChartRows, revChartMode]
   );
 
   const matrixChartData = useMemo(
     () =>
-      analysis.rows.map((r) => ({
+      activeChartRows.map((r) => ({
         ...r,
         shortName: shortSweetLabel(r.productName),
       })),
-    [analysis.rows]
+    [activeChartRows]
   );
 
   return (
@@ -314,14 +304,10 @@ export function CostProfitView({ state }: CostProfitViewProps) {
             className="inline-flex items-center p-0.5 rounded-lg border"
             style={{ backgroundColor: 'var(--bg-surface-muted)', borderColor: 'var(--border-subtle)' }}
           >
-            {(
-              [
-                { id: 'ALL', label: 'All Branches' },
-                { id: 'MAIN', label: 'HQ-01' },
-                { id: 'BRANCH_A', label: 'BR-A' },
-                { id: 'BRANCH_B', label: 'BR-B' },
-              ] as const
-            ).map((opt) => (
+            {[
+              { id: 'ALL', label: 'All Branches' },
+              ...state.branches.map((br) => ({ id: br.id, label: br.code })),
+            ].map((opt) => (
               <button
                 key={opt.id}
                 type="button"
@@ -459,73 +445,39 @@ export function CostProfitView({ state }: CostProfitViewProps) {
               </div>
 
               <div className="h-[275px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={revVsProfitChartData}
-                    margin={{ top: 10, right: 12, left: 0, bottom: 4 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" />
-                    <XAxis
-                      dataKey="name"
-                      tick={{ fill: 'var(--text-secondary)', fontSize: 11, fontWeight: 600 }}
-                      axisLine={{ stroke: 'var(--border-subtle)' }}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                      axisLine={false}
-                      tickLine={false}
-                      width={56}
-                      tickFormatter={(v: number) =>
-                        revChartMode === 'total' ? formatCompactINR(v) : `₹${v}`
-                      }
-                    />
-                    <ReferenceLine y={0} stroke="var(--border-strong)" strokeDasharray="3 3" />
-                    <Tooltip
-                      formatter={(val, name) => [
-                        revChartMode === 'total'
-                          ? formatINR(Number(val ?? 0))
-                          : `${formatINR(Number(val ?? 0), 2)}/kg`,
-                        String(name ?? ''),
-                      ]}
-                      contentStyle={{
-                        backgroundColor: 'var(--bg-surface)',
-                        borderColor: 'var(--border-strong)',
-                        borderRadius: '12px',
-                        fontSize: '12px',
-                      }}
-                    />
-                    <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '6px' }} />
-                    <Bar
-                      dataKey="revenue"
-                      name={revChartMode === 'total' ? 'Net Revenue (₹)' : 'Selling Price (₹/kg)'}
-                      fill="#F6720E"
-                      radius={[4, 4, 0, 0]}
-                      isAnimationActive={false}
-                    />
-                    <Bar
-                      dataKey="contribution"
-                      name={revChartMode === 'total' ? 'Contribution (₹)' : 'Contribution (₹/kg)'}
-                      fill="#2563EB"
-                      radius={[4, 4, 0, 0]}
-                      isAnimationActive={false}
-                    />
-                    <Bar
-                      dataKey="profit"
-                      name={revChartMode === 'total' ? 'Realized Profit (₹)' : 'Realized Profit (₹/kg)'}
-                      fill="#10B981"
-                      radius={[4, 4, 0, 0]}
-                      isAnimationActive={false}
-                    >
-                      {revVsProfitChartData.map((entry, idx) => (
-                        <Cell
-                          key={`p-${idx}`}
-                          fill={entry.profit >= 0 ? '#10B981' : '#E11D48'}
-                        />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
+                <SvgBarChart
+                  data={revVsProfitChartData}
+                  xKey="name"
+                  height={245}
+                  referenceZero
+                  showLegend
+                  yFormatter={(v) =>
+                    revChartMode === 'total' ? formatCompactINR(v) : `₹${v}`
+                  }
+                  tooltipFormatter={(val) =>
+                    revChartMode === 'total'
+                      ? formatINR(val)
+                      : `${formatINR(val, 2)}/kg`
+                  }
+                  bars={[
+                    {
+                      key: 'revenue',
+                      name: revChartMode === 'total' ? 'Net Revenue (₹)' : 'Selling Price (₹/kg)',
+                      color: '#F6720E',
+                    },
+                    {
+                      key: 'contribution',
+                      name: revChartMode === 'total' ? 'Contribution (₹)' : 'Contribution (₹/kg)',
+                      color: '#2563EB',
+                    },
+                    {
+                      key: 'profit',
+                      name: revChartMode === 'total' ? 'Realized Profit (₹)' : 'Realized Profit (₹/kg)',
+                      color: '#10B981',
+                      getColor: (row) => (row.profit >= 0 ? '#10B981' : '#E11D48'),
+                    },
+                  ]}
+                />
               </div>
             </article>
 
@@ -545,70 +497,37 @@ export function CostProfitView({ state }: CostProfitViewProps) {
               </div>
 
               <div className="h-[245px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <ScatterChart margin={{ top: 12, right: 20, left: 0, bottom: 8 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
-                    <XAxis
-                      type="number"
-                      dataKey="netRevenueINR"
-                      name="Sales Value"
-                      tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                      tickFormatter={(v: number) => formatCompactINR(v)}
-                      axisLine={{ stroke: 'var(--border-subtle)' }}
-                    />
-                    <YAxis
-                      type="number"
-                      dataKey="realizedProfitMarginPct"
-                      name="Realized Margin %"
-                      tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                      tickFormatter={(v: number) => `${v}%`}
-                      width={46}
-                      axisLine={{ stroke: 'var(--border-subtle)' }}
-                    />
-                    <ZAxis type="number" dataKey="soldQtyKg" range={[90, 360]} name="Sold kg" />
-                    <ReferenceLine
-                      x={analysis.revenueThresholdINR}
-                      stroke="var(--border-strong)"
-                      strokeDasharray="4 4"
-                      label={{ value: 'Avg Sales', position: 'insideTopRight', fontSize: 10, fill: 'var(--text-muted)' }}
-                    />
-                    <ReferenceLine
-                      y={analysis.marginThresholdPct}
-                      stroke="#10B981"
-                      strokeDasharray="4 4"
-                      label={{ value: '20% Margin Target', position: 'insideTopLeft', fontSize: 10, fill: '#10B981' }}
-                    />
-                    <ReferenceLine y={0} stroke="#E11D48" strokeDasharray="2 2" />
-                    <Tooltip content={<MatrixScatterTooltip />} />
-                    <Scatter
-                      data={matrixChartData}
-                      isAnimationActive={false}
-                      onClick={(pt) => {
-                        const raw = pt as { payload?: { productId?: string }; productId?: string } | undefined;
-                        const pid = raw?.payload?.productId ?? raw?.productId;
-                        if (pid) {
-                          setSelectedProductId(pid);
-                        }
-                      }}
-                    >
-                      {matrixChartData.map((row) => (
-                        <Cell
-                          key={row.productId}
-                          fill={QUADRANT_META[row.quadrant].color}
-                          stroke="#FFFFFF"
-                          strokeWidth={2}
-                          style={{ cursor: 'pointer' }}
-                        />
-                      ))}
-                      <LabelList
-                        dataKey="shortName"
-                        position="top"
-                        offset={10}
-                        style={{ fontSize: 10, fontWeight: 600, fill: 'var(--text-secondary)' }}
-                      />
-                    </Scatter>
-                  </ScatterChart>
-                </ResponsiveContainer>
+                <SvgScatterChart
+                  data={matrixChartData}
+                  xKey="netRevenueINR"
+                  yKey="realizedProfitMarginPct"
+                  zKey="soldQtyKg"
+                  labelKey="shortName"
+                  height={245}
+                  getColor={(row) => QUADRANT_META[row.quadrant].color}
+                  xFormatter={(v) => formatCompactINR(v)}
+                  yFormatter={(v) => `${v}%`}
+                  referenceX={{
+                    value: analysis.revenueThresholdINR,
+                    label: 'Avg Sales',
+                    color: 'var(--border-strong)',
+                  }}
+                  referenceY={[
+                    {
+                      value: analysis.marginThresholdPct,
+                      label: '20% Margin Target',
+                      color: '#10B981',
+                    },
+                    {
+                      value: 0,
+                      color: '#E11D48',
+                    },
+                  ]}
+                  onPointClick={(row) => setSelectedProductId(row.productId)}
+                  renderTooltip={(row) => (
+                    <MatrixScatterTooltip active payload={[{ payload: row }]} />
+                  )}
+                />
               </div>
 
               {/* 4 Quadrant Action Legend */}
@@ -839,44 +758,23 @@ export function CostProfitView({ state }: CostProfitViewProps) {
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
               {/* Stacked Cost Composition BarChart across all products */}
               <div className="xl:col-span-7 h-[300px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={costCompositionChartData}
-                    margin={{ top: 10, right: 12, left: 0, bottom: 6 }}
-                    barSize={44}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" />
-                    <XAxis
-                      dataKey="name"
-                      tick={{ fill: 'var(--text-secondary)', fontSize: 11, fontWeight: 600 }}
-                      axisLine={{ stroke: 'var(--border-subtle)' }}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                      axisLine={false}
-                      tickLine={false}
-                      width={50}
-                      tickFormatter={(v: number) => `₹${v}`}
-                    />
-                    <Tooltip
-                      formatter={(val, name) => [`${formatINR(Number(val ?? 0), 2)}/kg`, String(name ?? '')]}
-                      contentStyle={{
-                        backgroundColor: 'var(--bg-surface)',
-                        borderColor: 'var(--border-strong)',
-                        borderRadius: '12px',
-                        fontSize: '12px',
-                      }}
-                    />
-                    <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '6px' }} />
-                    <Bar dataKey="rawMaterials" name="Raw Materials" stackId="c" fill="#F6720E" isAnimationActive={false} />
-                    <Bar dataKey="labour" name="Labour" stackId="c" fill="#2563EB" isAnimationActive={false} />
-                    <Bar dataKey="fuel" name="Fuel & Electricity" stackId="c" fill="#F59E0B" isAnimationActive={false} />
-                    <Bar dataKey="packaging" name="Packaging" stackId="c" fill="#10B981" isAnimationActive={false} />
-                    <Bar dataKey="productionLoss" name="Production Loss" stackId="c" fill="#E11D48" isAnimationActive={false} />
-                    <Bar dataKey="otherAllocated" name="Other Allocated" stackId="c" fill="#8B5CF6" radius={[4, 4, 0, 0]} isAnimationActive={false} />
-                  </BarChart>
-                </ResponsiveContainer>
+                <SvgBarChart
+                  data={costCompositionChartData}
+                  xKey="name"
+                  height={265}
+                  maxBarWidth={44}
+                  showLegend
+                  yFormatter={(v) => `₹${v}`}
+                  tooltipFormatter={(val) => `${formatINR(val, 2)}/kg`}
+                  bars={[
+                    { key: 'rawMaterials', name: 'Raw Materials', stackId: 'c', color: '#F6720E' },
+                    { key: 'labour', name: 'Labour', stackId: 'c', color: '#2563EB' },
+                    { key: 'fuel', name: 'Fuel & Electricity', stackId: 'c', color: '#F59E0B' },
+                    { key: 'packaging', name: 'Packaging', stackId: 'c', color: '#10B981' },
+                    { key: 'productionLoss', name: 'Production Loss', stackId: 'c', color: '#E11D48' },
+                    { key: 'otherAllocated', name: 'Other Allocated', stackId: 'c', color: '#8B5CF6' },
+                  ]}
+                />
               </div>
 
               {/* Selected Product Detailed Unit Cost & Contribution Card */}
@@ -972,67 +870,43 @@ export function CostProfitView({ state }: CostProfitViewProps) {
             </div>
 
             <div className="h-[270px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={monthlyProductTrend} margin={{ top: 10, right: 16, left: 0, bottom: 4 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" />
-                  <XAxis
-                    dataKey="monthLabel"
-                    tick={{ fill: 'var(--text-secondary)', fontSize: 11, fontWeight: 600 }}
-                    axisLine={{ stroke: 'var(--border-subtle)' }}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    yAxisId="inr"
-                    tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={54}
-                    tickFormatter={(v: number) => formatCompactINR(v)}
-                  />
-                  <YAxis
-                    yAxisId="pct"
-                    orientation="right"
-                    tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={46}
-                    tickFormatter={(v: number) => `${v}%`}
-                  />
-                  <ReferenceLine yAxisId="pct" y={0} stroke="var(--border-strong)" strokeDasharray="3 3" />
-                  <Tooltip content={<ProductTrendTooltip />} />
-                  <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '6px' }} />
-                  <Line
-                    yAxisId="inr"
-                    type="monotone"
-                    dataKey="revenueINR"
-                    name="Monthly Revenue (₹)"
-                    stroke="#F6720E"
-                    strokeWidth={2.5}
-                    dot={{ r: 3.5, fill: '#F6720E' }}
-                    isAnimationActive={false}
-                  />
-                  <Line
-                    yAxisId="inr"
-                    type="monotone"
-                    dataKey="realizedProfitINR"
-                    name="Realized Profit (₹)"
-                    stroke="#10B981"
-                    strokeWidth={2.5}
-                    dot={{ r: 3.5, fill: '#10B981' }}
-                    isAnimationActive={false}
-                  />
-                  <Line
-                    yAxisId="pct"
-                    type="monotone"
-                    dataKey="profitMarginPct"
-                    name="Profit Margin %"
-                    stroke="#2563EB"
-                    strokeWidth={2.5}
-                    dot={{ r: 4, fill: '#2563EB' }}
-                    isAnimationActive={false}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
+              <SvgLineChart
+                data={monthlyProductTrend}
+                xKey="monthLabel"
+                height={240}
+                showLegend
+                leftFormatter={(v) => formatCompactINR(v)}
+                rightFormatter={(v) => `${v}%`}
+                referenceLines={[
+                  { y: 0, axis: 'right', color: 'var(--border-strong)' },
+                ]}
+                series={[
+                  {
+                    key: 'revenueINR',
+                    name: 'Monthly Revenue (₹)',
+                    color: '#F6720E',
+                    axis: 'left',
+                    dotRadius: 3.5,
+                  },
+                  {
+                    key: 'realizedProfitINR',
+                    name: 'Realized Profit (₹)',
+                    color: '#10B981',
+                    axis: 'left',
+                    dotRadius: 3.5,
+                  },
+                  {
+                    key: 'profitMarginPct',
+                    name: 'Profit Margin %',
+                    color: '#2563EB',
+                    axis: 'right',
+                    dotRadius: 4,
+                  },
+                ]}
+                renderTooltip={(row) => (
+                  <ProductTrendTooltip active payload={[{ payload: row }]} />
+                )}
+              />
             </div>
           </section>
         </div>

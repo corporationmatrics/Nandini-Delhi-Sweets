@@ -52,7 +52,9 @@ export function BranchTransfersView({
     [state.ledger, state.todayDate]
   );
 
-  const [toBranchId, setToBranchId] = useState<BranchId>('BRANCH_A');
+  const [toBranchId, setToBranchId] = useState<BranchId>(
+    () => state.branches.find((b) => b.id !== 'MAIN')?.id ?? state.branches[0]?.id ?? 'MAIN'
+  );
   const [selectedLotIndex, setSelectedLotIndex] = useState(0);
   const [reqQtyKg, setReqQtyKg] = useState(12);
   const [transferCostINR, setTransferCostINR] = useState(280);

@@ -769,22 +769,26 @@ export function generateProactiveInsights(state: BusinessState): ProactiveInsigh
     }
   }
 
-  // 2. Check Branch B Rasgulla unsold / expiring stock
-  const branchBLots = deriveFinishedGoodsByBatch(state.ledger, state.todayDate, 'BRANCH_B');
-  const rasgullaBranchB = branchBLots
-    .filter((l) => l.productId === 'prod-rasgulla')
-    .reduce((s, l) => s + l.quantityKg, 0);
-  if (rasgullaBranchB >= 10) {
-    insights.push({
-      id: 'ins-rasgulla-branchb',
-      category: 'Unsold Inventory',
-      severity: 'HIGH',
-      title: `Branch B holds ${rasgullaBranchB.toFixed(1)} kg unsold Rasgulla with short shelf life`,
-      detail: 'Branch B Pandri Market has accumulated higher unsold Rasgulla stock. Continuing full allocation risks expiry write-offs.',
-      recommendedAction: 'Reduce tomorrow allocation & rebalance transfers',
-      targetModule: 'transfers',
-      metricHighlight: `${rasgullaBranchB.toFixed(1)} kg unsold`,
-    });
+  // 2. Check Retail Branches for unsold / expiring Rasgulla stock dynamically
+  const retailBranches = state.branches.filter((b) => b.id !== 'MAIN');
+  for (const br of retailBranches) {
+    const branchLots = deriveFinishedGoodsByBatch(state.ledger, state.todayDate, br.id);
+    const rasgullaStock = branchLots
+      .filter((l) => l.productId === 'prod-rasgulla')
+      .reduce((s, l) => s + l.quantityKg, 0);
+    if (rasgullaStock >= 10) {
+      insights.push({
+        id: `ins-rasgulla-${br.id.toLowerCase()}`,
+        category: 'Unsold Inventory',
+        severity: 'HIGH',
+        title: `${br.code} holds ${rasgullaStock.toFixed(1)} kg unsold Rasgulla with short shelf life`,
+        detail: `${br.name} has accumulated higher unsold Rasgulla stock. Continuing full allocation risks expiry write-offs.`,
+        recommendedAction: 'Reduce tomorrow allocation & rebalance transfers',
+        targetModule: 'transfers',
+        metricHighlight: `${rasgullaStock.toFixed(1)} kg unsold`,
+      });
+      break;
+    }
   }
 
   // 3. Sales Opportunity — Motichoor Ladoo velocity

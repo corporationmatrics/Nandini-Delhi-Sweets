@@ -27,6 +27,7 @@ export interface ExpectedBranchShiftTotals {
   expectedUpiINR: number;
   expectedCardINR: number;
   expectedBankTransferINR: number;
+  expectedUdhaarINR: number;
   totalSalesINR: number;
   totalGstINR: number;
   cashExpensesINR: number;
@@ -66,6 +67,7 @@ export function computeExpectedBranchShiftTotals(
   let expectedUpiINR = 0;
   let expectedCardINR = 0;
   let expectedBankTransferINR = 0;
+  let expectedUdhaarINR = 0;
   let totalSalesINR = 0;
   let totalGstINR = 0;
 
@@ -85,6 +87,9 @@ export function computeExpectedBranchShiftTotals(
       case 'BANK_TRANSFER':
         expectedBankTransferINR += inv.totalINR;
         break;
+      case 'UDHAAR':
+        expectedUdhaarINR += inv.totalINR;
+        break;
     }
   }
 
@@ -98,6 +103,7 @@ export function computeExpectedBranchShiftTotals(
     expectedUpiINR: Math.round(expectedUpiINR),
     expectedCardINR: Math.round(expectedCardINR),
     expectedBankTransferINR: Math.round(expectedBankTransferINR),
+    expectedUdhaarINR: Math.round(expectedUdhaarINR),
     totalSalesINR: Math.round(totalSalesINR),
     totalGstINR: Math.round(totalGstINR),
     cashExpensesINR: Math.round(cashExpensesINR),
@@ -178,13 +184,14 @@ export function generateGstr1SalesCsv(sales: SalesInvoice[], branches: Branch[])
     'Branch Code',
     'Branch Name',
     'Channel',
+    'Tax Scheme',
     'Customer Name',
     'Customer Phone',
     'HSN Code',
     'Taxable Value (INR)',
     'CGST 2.5% (INR)',
     'SGST 2.5% (INR)',
-    'Total GST 5% (INR)',
+    'Total GST (INR)',
     'Discount (INR)',
     'Invoice Total (INR)',
     'Payment Mode',
@@ -196,12 +203,15 @@ export function generateGstr1SalesCsv(sales: SalesInvoice[], branches: Branch[])
     const taxable = Math.max(0, Math.round((inv.subtotalINR - inv.discountINR) * 100) / 100);
     const cgst = Math.round((inv.gstINR / 2) * 100) / 100;
     const sgst = Math.round((inv.gstINR - cgst) * 100) / 100;
+    const scheme =
+      inv.taxScheme === 'COMPOSITION_SCHEME' ? 'COMPOSITION_0_PCT' : 'REGULAR_5_PCT';
     return [
       inv.id,
       inv.timestamp.slice(0, 10),
       branch?.code ?? inv.branchId,
       branch?.name ?? inv.branchId,
       inv.channel,
+      scheme,
       inv.customerName,
       inv.customerPhone ?? '',
       '2106',

@@ -1,45 +1,91 @@
-import { useEffect, useState } from 'react';
-import { BranchTransfersView } from './components/BranchTransfersView';
-import { CostProfitView } from './components/CostProfitView';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { FinanceLedgerView } from './components/FinanceLedgerView';
-import { FinishedGoodsView } from './components/FinishedGoodsView';
-import { IntelligenceView } from './components/IntelligenceView';
 import { Layout } from './components/Layout';
-import { MarketingView } from './components/MarketingView';
-import { OpeningGlobeSplash } from './components/OpeningGlobeSplash';
 import { OverviewView } from './components/OverviewView';
-import { ProductionView } from './components/ProductionView';
-import { RawMaterialsView } from './components/RawMaterialsView';
-import { RecipeBomView } from './components/RecipeBomView';
-import { SalesPosView } from './components/SalesPosView';
-import { StaffRolesModal } from './components/StaffRolesModal';
-import {
-  ThermalPrinterModal,
-  type ThermalPrintRequest,
-} from './components/ThermalPrinterModal';
+import type { ThermalPrintRequest } from './components/ThermalPrinterModal';
 import { FirebaseAuthProvider, useFirebaseAuth } from './contexts/FirebaseAuthContext';
 import { canRoleAccessModule } from './engine/firestoreValidation';
 import type { ForecastScenario, ModuleId } from './engine/types';
 import { useBusinessStore } from './hooks/useBusinessStore';
 import { useThermalPrinter } from './hooks/useThermalPrinter';
 
+const OpeningGlobeSplash = lazy(() =>
+  import('./components/OpeningGlobeSplash').then((m) => ({ default: m.OpeningGlobeSplash }))
+);
+const CustomerStorefrontView = lazy(() =>
+  import('./components/CustomerStorefrontView').then((m) => ({ default: m.CustomerStorefrontView }))
+);
+const SalesPosView = lazy(() =>
+  import('./components/SalesPosView').then((m) => ({ default: m.SalesPosView }))
+);
+const RecipeBomView = lazy(() =>
+  import('./components/RecipeBomView').then((m) => ({ default: m.RecipeBomView }))
+);
+const ProductionView = lazy(() =>
+  import('./components/ProductionView').then((m) => ({ default: m.ProductionView }))
+);
+const RawMaterialsView = lazy(() =>
+  import('./components/RawMaterialsView').then((m) => ({ default: m.RawMaterialsView }))
+);
+const FinishedGoodsView = lazy(() =>
+  import('./components/FinishedGoodsView').then((m) => ({ default: m.FinishedGoodsView }))
+);
+const BranchTransfersView = lazy(() =>
+  import('./components/BranchTransfersView').then((m) => ({ default: m.BranchTransfersView }))
+);
+const CostProfitView = lazy(() =>
+  import('./components/CostProfitView').then((m) => ({ default: m.CostProfitView }))
+);
+const MarketingView = lazy(() =>
+  import('./components/MarketingView').then((m) => ({ default: m.MarketingView }))
+);
+const FinanceLedgerView = lazy(() =>
+  import('./components/FinanceLedgerView').then((m) => ({ default: m.FinanceLedgerView }))
+);
+const IntelligenceView = lazy(() =>
+  import('./components/IntelligenceView').then((m) => ({ default: m.IntelligenceView }))
+);
+const ShopSettingsView = lazy(() =>
+  import('./components/ShopSettingsView').then((m) => ({ default: m.ShopSettingsView }))
+);
+const ThermalPrinterModal = lazy(() =>
+  import('./components/ThermalPrinterModal').then((m) => ({ default: m.ThermalPrinterModal }))
+);
+const StaffRolesModal = lazy(() =>
+  import('./components/StaffRolesModal').then((m) => ({ default: m.StaffRolesModal }))
+);
+
 const OPENING_GLOBE_STORAGE_KEY = 'mithai_opening_globe_seen';
+
+function shouldOpenStorefrontInitially(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('view') === 'store' || params.get('storefront') === '1';
+}
 
 function shouldShowOpeningGlobeInitially(): boolean {
   if (typeof window === 'undefined') return false;
   const params = new URLSearchParams(window.location.search);
-  if (params.get('autostart') === '1' || params.get('skipIntro') === '1') {
-    return false;
-  }
-  try {
-    if (window.sessionStorage.getItem(OPENING_GLOBE_STORAGE_KEY) === '1') {
-      return false;
-    }
-  } catch {
-    // Ignore storage access errors in restricted contexts
-  }
-  return true;
+  return params.get('globe') === '1';
+}
+
+function ViewLoadingFallback({ label = 'Loading module…' }: { label?: string }) {
+  return (
+    <div
+      className="min-h-[260px] rounded-xl border flex flex-col items-center justify-center gap-3 p-8 text-xs"
+      style={{
+        backgroundColor: 'var(--bg-surface)',
+        borderColor: 'var(--border-subtle)',
+        color: 'var(--text-muted)',
+      }}
+    >
+      <div
+        className="w-6 h-6 rounded-full border-2 border-t-transparent animate-spin"
+        style={{ borderColor: 'var(--accent-primary)', borderTopColor: 'transparent' }}
+      />
+      <span className="font-medium">{label}</span>
+    </div>
+  );
 }
 
 function MithaiMatricsApp() {
@@ -65,6 +111,7 @@ function MithaiMatricsApp() {
   });
   const printer = useThermalPrinter();
 
+  const [showStorefront, setShowStorefront] = useState<boolean>(shouldOpenStorefrontInitially);
   const [showOpeningGlobe, setShowOpeningGlobe] = useState<boolean>(
     shouldShowOpeningGlobeInitially
   );
@@ -79,6 +126,37 @@ function MithaiMatricsApp() {
       setActiveModule('overview');
     }
   }, [role, activeModule]);
+
+  // Keep 80mm thermal printer header & UPI QR in sync with Real-Shop Settings
+  useEffect(() => {
+    const nextShopName = store.state.firmName || 'Nandini Delhi Sweets';
+    const nextGstin = store.state.shopGstin || '';
+    const nextFssai = store.state.fssaiNo || '';
+    const nextUpi = store.state.upiVpa || '';
+    if (
+      printer.settings.shopName !== nextShopName ||
+      printer.settings.gstin !== nextGstin ||
+      printer.settings.fssaiNo !== nextFssai ||
+      printer.settings.upiVpa !== nextUpi
+    ) {
+      printer.updateSettings({
+        shopName: nextShopName,
+        gstin: nextGstin,
+        fssaiNo: nextFssai,
+        upiVpa: nextUpi,
+      });
+    }
+  }, [
+    store.state.firmName,
+    store.state.shopGstin,
+    store.state.fssaiNo,
+    store.state.upiVpa,
+    printer.settings.shopName,
+    printer.settings.gstin,
+    printer.settings.fssaiNo,
+    printer.settings.upiVpa,
+    printer.updateSettings,
+  ]);
 
   const handleSelectModule = (target: ModuleId) => {
     if (role && !canRoleAccessModule(role, target)) {
@@ -100,14 +178,28 @@ function MithaiMatricsApp() {
     setShowOpeningGlobe(false);
   };
 
+  if (showStorefront) {
+    return (
+      <Suspense fallback={<ViewLoadingFallback label="Opening Customer Website…" />}>
+        <CustomerStorefrontView
+          state={store.state}
+          onOpenStaffErp={() => setShowStorefront(false)}
+          onSubmitOrder={store.submitStorefrontOrder}
+        />
+      </Suspense>
+    );
+  }
+
   if (showOpeningGlobe) {
     return (
-      <OpeningGlobeSplash
-        state={store.state}
-        theme={store.theme}
-        onChangeTheme={store.setTheme}
-        onEnterApp={handleEnterFromGlobe}
-      />
+      <Suspense fallback={<ViewLoadingFallback label="Loading MithaiMatrics Network…" />}>
+        <OpeningGlobeSplash
+          state={store.state}
+          theme={store.theme}
+          onChangeTheme={store.setTheme}
+          onEnterApp={handleEnterFromGlobe}
+        />
+      </Suspense>
     );
   }
 
@@ -121,6 +213,9 @@ function MithaiMatricsApp() {
       onChangeTheme={store.setTheme}
       onResetDemo={store.resetDemoData}
       onOpenGlobe={() => setShowOpeningGlobe(true)}
+      onOpenStorefront={() => setShowStorefront(true)}
+      branchesCount={store.state.branches.length}
+      firmName={store.state.firmName}
       role={role}
       staffProfile={staffProfile}
       signedInUserName={user?.displayName || user?.email || null}
@@ -156,122 +251,168 @@ function MithaiMatricsApp() {
           <div>
             <div className="font-bold text-sm">Staff Account Awaiting Owner Activation</div>
             <p className="mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              Share your Staff UID <code className="font-mono-num font-bold">{user.uid}</code> with the Nandini Delhi Sweets Owner to activate Cashier or Halwai cloud access. You can browse local demo data in the meantime.
+              Share your Staff UID <code className="font-mono-num font-bold">{user.uid}</code> with your Shop Owner to activate Cashier or Halwai cloud access. You can browse local demo data in the meantime.
             </p>
           </div>
         </div>
       )}
 
-      {activeModule === 'overview' && (
-        <OverviewView
-          state={store.state}
-          theme={store.theme}
-          onNavigate={handleSelectModule}
-          onOpenGlobe={() => setShowOpeningGlobe(true)}
-        />
+      <Suspense fallback={<ViewLoadingFallback />}>
+        {activeModule === 'overview' && (
+          <OverviewView
+            state={store.state}
+            theme={store.theme}
+            onNavigate={handleSelectModule}
+            onOpenGlobe={() => setShowOpeningGlobe(true)}
+          />
+        )}
+
+        {activeModule === 'pos' && (
+          <SalesPosView
+            state={store.state}
+            staffProfile={staffProfile}
+            onNavigate={handleSelectModule}
+            onRecordSale={store.recordSale}
+            onAddBulkOrder={store.addBulkOrder}
+            onUpdateBulkOrderStatus={store.updateBulkOrderStatus}
+            onSetTaxScheme={store.setTaxScheme}
+            onUpdateStorefrontOrderStatus={store.updateStorefrontOrderStatus}
+            printer={printer}
+            onOpenThermalPreview={setActivePrintRequest}
+          />
+        )}
+
+        {activeModule === 'recipes' && (
+          <RecipeBomView
+            state={store.state}
+            onUpdateRecipe={store.updateRecipe}
+            onToggleRecipeLock={store.toggleRecipeLock}
+            onCreateProductAndRecipe={store.createProductAndRecipe}
+          />
+        )}
+
+        {activeModule === 'production' && (
+          <ProductionView
+            state={store.state}
+            scenario={forecastScenario}
+            onChangeScenario={setForecastScenario}
+            onRecordBatch={store.recordProductionBatch}
+            onReviewBatch={store.reviewProductionBatch}
+            printer={printer}
+            onOpenThermalPreview={setActivePrintRequest}
+          />
+        )}
+
+        {activeModule === 'raw-materials' && (
+          <RawMaterialsView
+            state={store.state}
+            scenario={forecastScenario}
+            onRecordGRN={store.recordPurchaseGRN}
+            onAddGwala={store.addGwala}
+            onRecordMilkDelivery={store.recordMilkDelivery}
+            onRecordGwalaPayout={store.recordGwalaPayout}
+          />
+        )}
+
+        {activeModule === 'finished-goods' && (
+          <FinishedGoodsView
+            state={store.state}
+            onRecordWastageOrReturn={store.recordWastageOrReturn}
+            printer={printer}
+            onOpenThermalPreview={setActivePrintRequest}
+          />
+        )}
+
+        {activeModule === 'transfers' && (
+          <BranchTransfersView
+            state={store.state}
+            onCreateRequest={store.createTransferRequest}
+            onApproveDispatch={store.approveAndDispatchTransfer}
+            onConfirmReceipt={store.confirmTransferReceipt}
+            printer={printer}
+            onOpenThermalPreview={setActivePrintRequest}
+          />
+        )}
+
+        {activeModule === 'profitability' && <CostProfitView state={store.state} />}
+
+        {activeModule === 'marketing' && (
+          <MarketingView state={store.state} onAddCampaign={store.addCampaign} />
+        )}
+
+        {activeModule === 'finance' && (
+          <FinanceLedgerView
+            state={store.state}
+            onAddExpense={store.addExpense}
+            onRecordShiftClosing={store.recordShiftClosing}
+            onRecordUdhaarPayment={store.recordUdhaarPayment}
+            onSetTaxScheme={store.setTaxScheme}
+            onAddBranch={store.addBranch}
+            printer={printer}
+            onOpenThermalPreview={setActivePrintRequest}
+          />
+        )}
+
+        {activeModule === 'intelligence' && (
+          <IntelligenceView
+            state={store.state}
+            scenario={forecastScenario}
+            onNavigate={handleSelectModule}
+          />
+        )}
+
+        {activeModule === 'settings' && (
+          <ShopSettingsView
+            state={store.state}
+            onUpdateShopProfile={store.updateShopProfile}
+            onAddBranch={store.addBranch}
+            onUpdateBranch={store.updateBranch}
+            onDeleteBranch={store.deleteBranch}
+            onUpdateProduct={store.updateProduct}
+            onDeleteProduct={store.deleteProduct}
+            onAddRawMaterial={store.addRawMaterial}
+            onUpdateRawMaterial={store.updateRawMaterial}
+            onDeleteRawMaterial={store.deleteRawMaterial}
+            onAddSupplier={store.addSupplier}
+            onUpdateSupplier={store.updateSupplier}
+            onDeleteSupplier={store.deleteSupplier}
+            onUpdateGwala={store.updateGwala}
+            onDeleteGwala={store.deleteGwala}
+            onRecordOpeningStock={store.recordOpeningStock}
+            onClearSampleData={store.clearSampleDataForGoLive}
+            onResetDemoData={store.resetDemoData}
+            onUpsertStaffInvite={store.upsertStaffInvite}
+            onDeleteStaffInvite={store.deleteStaffInvite}
+            onNavigate={handleSelectModule}
+          />
+        )}
+      </Suspense>
+
+      {activePrintRequest && (
+        <Suspense fallback={null}>
+          <ThermalPrinterModal
+            request={activePrintRequest}
+            printer={printer}
+            onClose={() => setActivePrintRequest(null)}
+          />
+        </Suspense>
       )}
 
-      {activeModule === 'pos' && (
-        <SalesPosView
-          state={store.state}
-          onRecordSale={store.recordSale}
-          onAddBulkOrder={store.addBulkOrder}
-          onUpdateBulkOrderStatus={store.updateBulkOrderStatus}
-          printer={printer}
-          onOpenThermalPreview={setActivePrintRequest}
-        />
-      )}
-
-      {activeModule === 'recipes' && (
-        <RecipeBomView
-          state={store.state}
-          onUpdateRecipe={store.updateRecipe}
-          onToggleRecipeLock={store.toggleRecipeLock}
-          onCreateProductAndRecipe={store.createProductAndRecipe}
-        />
-      )}
-
-      {activeModule === 'production' && (
-        <ProductionView
-          state={store.state}
-          scenario={forecastScenario}
-          onChangeScenario={setForecastScenario}
-          onRecordBatch={store.recordProductionBatch}
-          onReviewBatch={store.reviewProductionBatch}
-          printer={printer}
-          onOpenThermalPreview={setActivePrintRequest}
-        />
-      )}
-
-      {activeModule === 'raw-materials' && (
-        <RawMaterialsView
-          state={store.state}
-          scenario={forecastScenario}
-          onRecordGRN={store.recordPurchaseGRN}
-        />
-      )}
-
-      {activeModule === 'finished-goods' && (
-        <FinishedGoodsView
-          state={store.state}
-          onRecordWastageOrReturn={store.recordWastageOrReturn}
-          printer={printer}
-          onOpenThermalPreview={setActivePrintRequest}
-        />
-      )}
-
-      {activeModule === 'transfers' && (
-        <BranchTransfersView
-          state={store.state}
-          onCreateRequest={store.createTransferRequest}
-          onApproveDispatch={store.approveAndDispatchTransfer}
-          onConfirmReceipt={store.confirmTransferReceipt}
-          printer={printer}
-          onOpenThermalPreview={setActivePrintRequest}
-        />
-      )}
-
-      {activeModule === 'profitability' && (
-        <CostProfitView state={store.state} />
-      )}
-
-      {activeModule === 'marketing' && (
-        <MarketingView
-          state={store.state}
-          onAddCampaign={store.addCampaign}
-        />
-      )}
-
-      {activeModule === 'finance' && (
-        <FinanceLedgerView
-          state={store.state}
-          onAddExpense={store.addExpense}
-          onRecordShiftClosing={store.recordShiftClosing}
-          printer={printer}
-          onOpenThermalPreview={setActivePrintRequest}
-        />
-      )}
-
-      {activeModule === 'intelligence' && (
-        <IntelligenceView
-          state={store.state}
-          scenario={forecastScenario}
-          onNavigate={handleSelectModule}
-        />
-      )}
-
-      <ThermalPrinterModal
-        request={activePrintRequest}
-        printer={printer}
-        onClose={() => setActivePrintRequest(null)}
-      />
-
-      {role === 'owner' && user && (
-        <StaffRolesModal
-          open={staffModalOpen}
-          ownerUid={user.uid}
-          onClose={() => setStaffModalOpen(false)}
-        />
+      {role === 'owner' && user && staffModalOpen && (
+        <Suspense fallback={null}>
+          <StaffRolesModal
+            open={staffModalOpen}
+            ownerUid={user.uid}
+            branches={store.state.branches}
+            onInviteByEmail={(params) => {
+              store.upsertStaffInvite({
+                ...params,
+                invitedBy: user.displayName || user.email || 'Shop Owner',
+              });
+            }}
+            onClose={() => setStaffModalOpen(false)}
+          />
+        </Suspense>
       )}
     </Layout>
   );
