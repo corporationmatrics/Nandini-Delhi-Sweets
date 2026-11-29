@@ -7,6 +7,7 @@ import {
   Cpu,
   Factory,
   Globe,
+  Keyboard,
   Landmark,
   LayoutDashboard,
   LogIn,
@@ -30,6 +31,12 @@ import {
   type StaffMember,
   type StaffRole,
 } from '../engine/firestoreValidation';
+import {
+  formatQuickSwitcherShortcut,
+  formatShortcut,
+  getHotkeyForModule,
+  isMacPlatform,
+} from '../engine/hotkeys';
 import type { ModuleId, ThemeMode } from '../engine/types';
 
 export interface NavItem {
@@ -37,7 +44,7 @@ export interface NavItem {
   num: string;
   label: string;
   shortDesc: string;
-  icon: React.ComponentType<{ className?: string }>;
+  icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
 }
 
 export const NAV_MODULES: NavItem[] = [
@@ -72,6 +79,7 @@ interface LayoutProps {
   onSignIn?: () => void;
   onSignOut?: () => void;
   onOpenStaffRoles?: () => void;
+  onOpenQuickSwitcher?: () => void;
   children: React.ReactNode;
 }
 
@@ -92,9 +100,11 @@ export function Layout({
   onSignIn,
   onSignOut,
   onOpenStaffRoles,
+  onOpenQuickSwitcher,
   children,
 }: LayoutProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const isMac = isMacPlatform();
 
   const visibleNavModules = NAV_MODULES.filter((item) => canRoleAccessModule(role, item.id));
   const currentNav = visibleNavModules.find((m) => m.id === activeModule) ?? NAV_MODULES[0];
@@ -202,6 +212,29 @@ export function Layout({
                     {item.shortDesc}
                   </div>
                 </div>
+                {(() => {
+                  const binding = getHotkeyForModule(item.id);
+                  if (!binding) return null;
+                  return (
+                    <kbd
+                      className="hidden lg:inline-block font-mono-num text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 opacity-65"
+                      style={{
+                        backgroundColor:
+                          theme === 'studio'
+                            ? 'rgba(20, 10, 4, 0.22)'
+                            : theme === 'light'
+                            ? 'rgba(24, 24, 27, 0.06)'
+                            : 'rgba(255, 255, 255, 0.08)',
+                        color:
+                          isActive && theme === 'light'
+                            ? 'var(--accent-primary)'
+                            : 'var(--sidebar-text)',
+                      }}
+                    >
+                      {formatShortcut(binding.keyLabel, isMac)}
+                    </kbd>
+                  );
+                })()}
               </button>
             );
           })}
@@ -399,8 +432,35 @@ export function Layout({
             </div>
           </div>
 
-          {/* Zone 2 & 3: Matrics 3-Mode Theme Switcher (Studio | Light | Dark) + Single Primary CTA */}
-          <div className="flex items-center gap-3 shrink-0">
+          {/* Zone 2 & 3: Quick Switcher Hotkey + Matrics 3-Mode Theme Switcher + Single Primary CTA */}
+          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
+            {onOpenQuickSwitcher && (
+              <button
+                type="button"
+                onClick={onOpenQuickSwitcher}
+                data-testid="open-quick-switcher-btn"
+                title="Quick switch modules & keyboard shortcuts"
+                className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors hover:opacity-90 whitespace-nowrap shrink-0"
+                style={{
+                  backgroundColor: 'var(--bg-surface-muted)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <Keyboard className="w-3.5 h-3.5" style={{ color: 'var(--accent-primary)' }} />
+                <span>Jump</span>
+                <kbd
+                  className="font-mono-num text-[10px] font-semibold px-1.5 py-0.5 rounded border"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-strong)',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  {formatQuickSwitcherShortcut(isMac)}
+                </kbd>
+              </button>
+            )}
             <div
               role="group"
               aria-label="Theme mode"

@@ -1,10 +1,15 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { Layout } from './components/Layout';
+import { Layout, NAV_MODULES } from './components/Layout';
 import { OverviewView } from './components/OverviewView';
 import type { ThermalPrintRequest } from './components/ThermalPrinterModal';
 import { FirebaseAuthProvider, useFirebaseAuth } from './contexts/FirebaseAuthContext';
 import { canRoleAccessModule } from './engine/firestoreValidation';
+import {
+  isEditableEventTarget,
+  isMacPlatform,
+  resolveGlobalHotkey,
+} from './engine/hotkeys';
 import type { ForecastScenario, ModuleId } from './engine/types';
 import { useBusinessStore } from './hooks/useBusinessStore';
 import { useThermalPrinter } from './hooks/useThermalPrinter';
@@ -53,6 +58,9 @@ const ThermalPrinterModal = lazy(() =>
 );
 const StaffRolesModal = lazy(() =>
   import('./components/StaffRolesModal').then((m) => ({ default: m.StaffRolesModal }))
+);
+const QuickSwitcherModal = lazy(() =>
+  import('./components/QuickSwitcherModal').then((m) => ({ default: m.QuickSwitcherModal }))
 );
 
 const OPENING_GLOBE_STORAGE_KEY = 'mithai_opening_globe_seen';
@@ -119,6 +127,9 @@ function MithaiMatricsApp() {
   const [forecastScenario, setForecastScenario] = useState<ForecastScenario>('weekday');
   const [activePrintRequest, setActivePrintRequest] = useState<ThermalPrintRequest | null>(null);
   const [staffModalOpen, setStaffModalOpen] = useState(false);
+  const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
+  const [hotkeyToast, setHotkeyToast] = useState<{ label: string; shortcut: string } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   // Enforce role-based route boundaries when signed in as Cashier or Halwai
   useEffect(() => {
@@ -158,13 +169,86 @@ function MithaiMatricsApp() {
     printer.updateSettings,
   ]);
 
-  const handleSelectModule = (target: ModuleId) => {
-    if (role && !canRoleAccessModule(role, target)) {
-      setActiveModule('overview');
-      return;
+  const handleSelectModule = useCallback(
+    (target: ModuleId) => {
+      if (role && !canRoleAccessModule(role, target)) {
+        setActiveModule('overview');
+        return;
+      }
+      setActiveModule(target);
+    },
+    [role]
+  );
+
+  const flashHotkeyToast = useCallback((moduleId: ModuleId, shortcut: string) => {
+    const nav = NAV_MODULES.find((m) => m.id === moduleId);
+    setHotkeyToast({
+      label: nav ? `${nav.num} ${nav.label}` : moduleId,
+      shortcut,
+    });
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
     }
-    setActiveModule(target);
-  };
+    toastTimerRef.current = window.setTimeout(() => {
+      setHotkeyToast(null);
+      toastTimerRef.current = null;
+    }, 1500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Global keyboard shortcuts for instant switching across POS, Production, Finance & all ERP modules
+  useEffect(() => {
+    if (showStorefront) return;
+    const mac = isMacPlatform();
+    const onKeyDown = (e: KeyboardEvent) => {
+      const action = resolveGlobalHotkey(e, {
+        isEditableTarget: isEditableEventTarget(e.target),
+        role,
+        isMac: mac,
+        isOverlayOpen:
+          quickSwitcherOpen || Boolean(activePrintRequest) || staffModalOpen || showOpeningGlobe,
+      });
+      if (!action) return;
+
+      e.preventDefault();
+      if (action.type === 'TOGGLE_QUICK_SWITCHER') {
+        setQuickSwitcherOpen((prev) => !prev);
+        return;
+      }
+      if (action.type === 'CLOSE_OVERLAY') {
+        if (quickSwitcherOpen) setQuickSwitcherOpen(false);
+        else if (activePrintRequest) setActivePrintRequest(null);
+        else if (staffModalOpen) setStaffModalOpen(false);
+        else if (showOpeningGlobe) setShowOpeningGlobe(false);
+        return;
+      }
+      if (action.type === 'NAVIGATE_MODULE') {
+        setQuickSwitcherOpen(false);
+        setShowOpeningGlobe(false);
+        handleSelectModule(action.moduleId);
+        flashHotkeyToast(action.moduleId, action.shortcutLabel);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    showStorefront,
+    role,
+    quickSwitcherOpen,
+    activePrintRequest,
+    staffModalOpen,
+    showOpeningGlobe,
+    handleSelectModule,
+    flashHotkeyToast,
+  ]);
 
   const handleEnterFromGlobe = (targetModule?: ModuleId) => {
     try {
@@ -223,6 +307,7 @@ function MithaiMatricsApp() {
       onSignIn={signInWithGoogle}
       onSignOut={signOutUser}
       onOpenStaffRoles={() => setStaffModalOpen(true)}
+      onOpenQuickSwitcher={() => setQuickSwitcherOpen(true)}
     >
       {(authError || syncError) && (
         <div className="mb-4 p-3 rounded-xl border text-xs flex items-center justify-between gap-3 bg-red-500/10 border-red-500/30 text-red-700 dark:text-red-300">
@@ -413,6 +498,44 @@ function MithaiMatricsApp() {
             onClose={() => setStaffModalOpen(false)}
           />
         </Suspense>
+      )}
+      {quickSwitcherOpen && (
+        <Suspense fallback={null}>
+          <QuickSwitcherModal
+            open={quickSwitcherOpen}
+            activeModule={activeModule}
+            role={role}
+            onSelectModule={handleSelectModule}
+            onOpenStorefront={() => setShowStorefront(true)}
+            onOpenGlobe={() => setShowOpeningGlobe(true)}
+            onClose={() => setQuickSwitcherOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {hotkeyToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="hotkey-toast"
+          className="fixed bottom-5 right-5 z-50 px-3.5 py-2 rounded-xl border shadow-lg flex items-center gap-2.5 text-xs font-semibold pointer-events-none"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-strong)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          <kbd
+            className="font-mono-num text-[11px] font-bold px-1.5 py-0.5 rounded"
+            style={{
+              backgroundColor: 'var(--accent-soft)',
+              color: 'var(--accent-primary)',
+            }}
+          >
+            {hotkeyToast.shortcut}
+          </kbd>
+          <span>{hotkeyToast.label}</span>
+        </div>
       )}
     </Layout>
   );
