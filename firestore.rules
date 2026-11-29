@@ -1,0 +1,914 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Hardened Global Primitives (Zero trust in client custom claims)
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedOwner() {
+      return isVerifiedUser()
+        && request.auth.token.email == 'upendra.matrix@gmail.com';
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidOptNum(data, key) {
+      return !(key in data) || (data[key] is number);
+    }
+
+    function isValidOptBool(data, key) {
+      return !(key in data) || (data[key] is bool);
+    }
+
+    function isValidBranchId(val) {
+      return val is string && val in ['MAIN', 'BRANCH_A', 'BRANCH_B'];
+    }
+
+    function isValidAuthList(uids) {
+      return uids is list
+        && uids.size() >= 1
+        && uids.size() <= 25
+        && uids[0] is string
+        && uids[0].size() >= 1
+        && uids[0].size() <= 128;
+    }
+
+    function hasValidBaseMeta(data) {
+      return isValidId(data.ownerUid)
+        && isValidAuthList(data.authorizedUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasValidCreateTimestamps() {
+      return incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+    }
+
+    function hasValidUpdateTimestamps() {
+      return incoming().createdAt == existing().createdAt
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().updatedAt == request.time;
+    }
+
+    // Role lookups (ONLY called in get/create/update/delete, NEVER in allow list)
+    function staffDoc(uid) {
+      return get(/databases/$(database)/documents/staff/$(uid));
+    }
+
+    function isActiveStaff() {
+      return isBootstrappedOwner()
+        || (
+          isVerifiedUser()
+          && exists(/databases/$(database)/documents/staff/$(request.auth.uid))
+          && staffDoc(request.auth.uid).data.active == true
+        );
+    }
+
+    function isOwner() {
+      return isBootstrappedOwner()
+        || (
+          isVerifiedUser()
+          && exists(/databases/$(database)/documents/staff/$(request.auth.uid))
+          && staffDoc(request.auth.uid).data.active == true
+          && staffDoc(request.auth.uid).data.role == 'owner'
+        );
+    }
+
+    function isHalwai() {
+      return isOwner()
+        || (
+          isVerifiedUser()
+          && exists(/databases/$(database)/documents/staff/$(request.auth.uid))
+          && staffDoc(request.auth.uid).data.active == true
+          && staffDoc(request.auth.uid).data.role == 'halwai'
+        );
+    }
+
+    function isCashier() {
+      return isOwner()
+        || (
+          isVerifiedUser()
+          && exists(/databases/$(database)/documents/staff/$(request.auth.uid))
+          && staffDoc(request.auth.uid).data.active == true
+          && staffDoc(request.auth.uid).data.role == 'cashier'
+        );
+    }
+
+    function shopExists(shopId) {
+      return exists(/databases/$(database)/documents/shops/$(shopId));
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Anti-Update-Gap Helpers)
+    // =========================================================================
+    function isValidStaffMember(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'role', 'branchId', 'active',
+          'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'role', 'branchId', 'active',
+          'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && isValidStr(data.displayName, 1, 100)
+        && data.role in ['owner', 'cashier', 'halwai']
+        && data.branchId in ['ALL', 'MAIN', 'BRANCH_A', 'BRANCH_B']
+        && data.active is bool
+        && isValidAuthList(data.authorizedUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffPrivateProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'phone', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isValidStr(data.email, 3, 160)
+        && isValidOptStr(data, 'phone', 32)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidShopWorkspace(data) {
+      return data.keys().hasAll([
+          'shopId', 'firmName', 'todayDate', 'ownerUid',
+          'authorizedUids', 'seeded', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'shopId', 'firmName', 'todayDate', 'ownerUid',
+          'authorizedUids', 'seeded', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.shopId)
+        && isValidStr(data.firmName, 1, 120)
+        && isValidStr(data.todayDate, 10, 10)
+        && data.todayDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.seeded is bool
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidBranch(data) {
+      return data.keys().hasAll([
+          'id', 'code', 'name', 'location', 'type', 'manager',
+          'dailyOverheadINR', 'monthlyRentINR',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'code', 'name', 'location', 'type', 'manager',
+          'dailyOverheadINR', 'monthlyRentINR',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidBranchId(data.id)
+        && isValidStr(data.code, 1, 24)
+        && isValidStr(data.name, 1, 100)
+        && isValidStr(data.location, 1, 140)
+        && data.type in ['CENTRAL_KITCHEN', 'RETAIL_BRANCH']
+        && isValidStr(data.manager, 1, 80)
+        && data.dailyOverheadINR is number && data.dailyOverheadINR >= 0
+        && data.monthlyRentINR is number && data.monthlyRentINR >= 0
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidRawMaterial(data) {
+      return data.keys().hasAll([
+          'id', 'sku', 'name', 'category', 'unit', 'costPerUnitINR',
+          'reorderLevel', 'safetyBuffer', 'preferredSupplierId',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'sku', 'name', 'category', 'unit', 'costPerUnitINR',
+          'reorderLevel', 'safetyBuffer', 'preferredSupplierId',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.sku, 1, 40)
+        && isValidStr(data.name, 1, 100)
+        && data.category in ['DAIRY', 'SWEETENER', 'DRY_FRUIT', 'FAT', 'FLOUR_SPICE', 'PACKAGING']
+        && data.unit in ['kg', 'L', 'pcs']
+        && data.costPerUnitINR is number && data.costPerUnitINR >= 0
+        && data.reorderLevel is number && data.reorderLevel >= 0
+        && data.safetyBuffer is number && data.safetyBuffer >= 0
+        && isValidStr(data.preferredSupplierId, 1, 64)
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'city', 'category', 'phone', 'onTimeRatePct',
+          'qualityScorePct', 'paymentTerms',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'city', 'category', 'phone', 'onTimeRatePct',
+          'qualityScorePct', 'paymentTerms',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.name, 1, 120)
+        && isValidStr(data.city, 1, 80)
+        && isValidStr(data.category, 1, 80)
+        && isValidStr(data.phone, 3, 32)
+        && data.onTimeRatePct is number && data.onTimeRatePct >= 0 && data.onTimeRatePct <= 100
+        && data.qualityScorePct is number && data.qualityScorePct >= 0 && data.qualityScorePct <= 100
+        && isValidStr(data.paymentTerms, 1, 64)
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+          'id', 'sku', 'name', 'hindiName', 'category', 'sellingPricePerKg',
+          'shelfLifeDays', 'storageType', 'yesterdaySalesKg', 'avg7DaySalesKg',
+          'avg15DaySalesKg', 'avg30DaySalesKg',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'sku', 'name', 'hindiName', 'category', 'sellingPricePerKg',
+          'shelfLifeDays', 'storageType', 'yesterdaySalesKg', 'avg7DaySalesKg',
+          'avg15DaySalesKg', 'avg30DaySalesKg', 'imageUrl',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.sku, 1, 40)
+        && isValidStr(data.name, 1, 100)
+        && isValidStr(data.hindiName, 1, 100)
+        && data.category in ['MILK_SWEET', 'CASHEW_GHEE', 'FESTIVE_LADOO', 'BENGALI_SYRUP']
+        && data.sellingPricePerKg is number && data.sellingPricePerKg >= 0
+        && data.shelfLifeDays is number && data.shelfLifeDays >= 1
+        && data.storageType in ['CHILLED_4C', 'AMBIENT_COOL', 'SYRUP_TRAY']
+        && data.yesterdaySalesKg is number
+        && data.avg7DaySalesKg is number
+        && data.avg15DaySalesKg is number
+        && data.avg30DaySalesKg is number
+        && isValidOptStr(data, 'imageUrl', 500)
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidRecipe(data) {
+      return data.keys().hasAll([
+          'id', 'productId', 'version', 'standardBatchOutputKg', 'expectedCookingLossPct',
+          'labourCostPerKg', 'fuelElectricityPerKg', 'packagingCostPerKg',
+          'otherIngredientCostPerKg', 'ingredients',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'productId', 'version', 'standardBatchOutputKg', 'expectedCookingLossPct',
+          'expectedDurationMin', 'locked', 'labourCostPerKg', 'fuelElectricityPerKg',
+          'packagingCostPerKg', 'otherIngredientCostPerKg', 'reusableByProductNote',
+          'ingredients', 'processSteps', 'qualityStandards', 'controlThresholds',
+          'versionHistory', 'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.productId)
+        && isValidStr(data.version, 1, 24)
+        && data.standardBatchOutputKg is number && data.standardBatchOutputKg > 0
+        && data.expectedCookingLossPct is number && data.expectedCookingLossPct >= 0 && data.expectedCookingLossPct <= 80
+        && isValidOptNum(data, 'expectedDurationMin')
+        && isValidOptBool(data, 'locked')
+        && data.labourCostPerKg is number && data.labourCostPerKg >= 0
+        && data.fuelElectricityPerKg is number && data.fuelElectricityPerKg >= 0
+        && data.packagingCostPerKg is number && data.packagingCostPerKg >= 0
+        && data.otherIngredientCostPerKg is number && data.otherIngredientCostPerKg >= 0
+        && isValidOptStr(data, 'reusableByProductNote', 240)
+        && data.ingredients is list && data.ingredients.size() >= 1 && data.ingredients.size() <= 40 && data.ingredients[0] is map
+        && (!('processSteps' in data) || (data.processSteps is list && data.processSteps.size() <= 25 && (data.processSteps.size() == 0 || data.processSteps[0] is map)))
+        && (!('qualityStandards' in data) || data.qualityStandards is map)
+        && (!('controlThresholds' in data) || data.controlThresholds is map)
+        && (!('versionHistory' in data) || (data.versionHistory is list && data.versionHistory.size() <= 40 && (data.versionHistory.size() == 0 || data.versionHistory[0] is map)))
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidLedgerEntry(data) {
+      return data.keys().hasAll([
+          'id', 'timestamp', 'type', 'itemKind', 'itemId', 'itemName',
+          'branchId', 'quantityDelta', 'unit', 'unitCostINR', 'actor', 'note',
+          'createdByUid', 'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'timestamp', 'type', 'itemKind', 'itemId', 'itemName',
+          'branchId', 'quantityDelta', 'unit', 'unitCostINR', 'batchId',
+          'mfgDate', 'expiryDate', 'referenceId', 'actor', 'note',
+          'createdByUid', 'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.timestamp, 1, 32)
+        && data.type in [
+          'PURCHASE_RECEIPT', 'PRODUCTION_CONSUMPTION', 'PRODUCTION_OUTPUT',
+          'TRANSFER_OUT', 'TRANSFER_IN', 'TRANSIT_LOSS', 'SALE', 'RETURN',
+          'WASTAGE', 'ADJUSTMENT'
+        ]
+        && data.itemKind in ['RAW_MATERIAL', 'FINISHED_GOOD']
+        && isValidStr(data.itemId, 1, 64)
+        && isValidStr(data.itemName, 1, 120)
+        && isValidBranchId(data.branchId)
+        && data.quantityDelta is number
+        && data.unit in ['kg', 'L', 'g', 'pcs']
+        && data.unitCostINR is number && data.unitCostINR >= 0
+        && isValidOptStr(data, 'batchId', 64)
+        && isValidOptStr(data, 'mfgDate', 16)
+        && isValidOptStr(data, 'expiryDate', 16)
+        && isValidOptStr(data, 'referenceId', 80)
+        && isValidStr(data.actor, 1, 80)
+        && isValidStr(data.note, 0, 280)
+        && isValidId(data.createdByUid)
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidProductionBatch(data) {
+      return data.keys().hasAll([
+          'id', 'productId', 'productName', 'branchId', 'mfgDate', 'expiryDate',
+          'headHalwai', 'expectedOutputKg', 'actualOutputKg', 'cookingLossKg',
+          'handlingLossKg', 'unexplainedVarianceKg', 'reusableByProductKg',
+          'ingredientsUsed', 'totalBatchCostINR', 'actualCostPerKg',
+          'standardCostPerKg', 'status',
+          'createdByUid', 'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'productId', 'productName', 'recipeVersion', 'branchId',
+          'mfgDate', 'expiryDate', 'shiftLabel', 'equipmentId', 'headHalwai',
+          'supervisorName', 'tareWeightKg', 'scaleCalibrated', 'expectedOutputKg',
+          'actualOutputKg', 'rejectedOutputKg', 'reworkOutputKg', 'cookingLossKg',
+          'handlingLossKg', 'unexplainedVarianceKg', 'reusableByProductKg',
+          'stageMeasurements', 'processDeviationNote', 'supervisorNote',
+          'reviewStatus', 'ingredientsUsed', 'totalBatchCostINR',
+          'actualCostPerKg', 'standardCostPerKg', 'status',
+          'createdByUid', 'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.productId, 1, 64)
+        && isValidStr(data.productName, 1, 100)
+        && isValidOptStr(data, 'recipeVersion', 24)
+        && isValidBranchId(data.branchId)
+        && isValidStr(data.mfgDate, 8, 16)
+        && isValidStr(data.expiryDate, 8, 16)
+        && (!('shiftLabel' in data) || data.shiftLabel in ['MORNING', 'AFTERNOON', 'EVENING'])
+        && isValidOptStr(data, 'equipmentId', 64)
+        && isValidStr(data.headHalwai, 1, 80)
+        && isValidOptStr(data, 'supervisorName', 80)
+        && isValidOptNum(data, 'tareWeightKg')
+        && isValidOptBool(data, 'scaleCalibrated')
+        && data.expectedOutputKg is number && data.expectedOutputKg >= 0
+        && data.actualOutputKg is number && data.actualOutputKg >= 0
+        && isValidOptNum(data, 'rejectedOutputKg')
+        && isValidOptNum(data, 'reworkOutputKg')
+        && data.cookingLossKg is number
+        && data.handlingLossKg is number
+        && data.unexplainedVarianceKg is number
+        && data.reusableByProductKg is number
+        && (!('stageMeasurements' in data) || (data.stageMeasurements is list && data.stageMeasurements.size() <= 25 && (data.stageMeasurements.size() == 0 || data.stageMeasurements[0] is map)))
+        && isValidOptStr(data, 'processDeviationNote', 320)
+        && isValidOptStr(data, 'supervisorNote', 320)
+        && (!('reviewStatus' in data) || data.reviewStatus in ['APPROVED', 'PENDING_REVIEW', 'INVESTIGATION_OPEN'])
+        && data.ingredientsUsed is list && data.ingredientsUsed.size() <= 40 && (data.ingredientsUsed.size() == 0 || data.ingredientsUsed[0] is map)
+        && data.totalBatchCostINR is number && data.totalBatchCostINR >= 0
+        && data.actualCostPerKg is number && data.actualCostPerKg >= 0
+        && data.standardCostPerKg is number && data.standardCostPerKg >= 0
+        && data.status in ['COMPLETED', 'IN_PROGRESS']
+        && isValidId(data.createdByUid)
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidBranchTransfer(data) {
+      return data.keys().hasAll([
+          'id', 'createdAtLabel', 'fromBranchId', 'toBranchId', 'productId',
+          'productName', 'batchId', 'mfgDate', 'expiryDate', 'requestedQtyKg',
+          'dispatchedQtyKg', 'receivedQtyKg', 'shortageOrDamageKg',
+          'transferCostINR', 'status', 'requestedBy',
+          'createdByUid', 'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'createdAtLabel', 'fromBranchId', 'toBranchId', 'productId',
+          'productName', 'batchId', 'mfgDate', 'expiryDate', 'requestedQtyKg',
+          'dispatchedQtyKg', 'receivedQtyKg', 'shortageOrDamageKg',
+          'transferCostINR', 'status', 'requestedBy', 'approvedBy', 'receivedBy',
+          'disputeNote', 'createdByUid', 'ownerUid', 'authorizedUids',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.createdAtLabel, 1, 32)
+        && isValidBranchId(data.fromBranchId)
+        && isValidBranchId(data.toBranchId)
+        && isValidStr(data.productId, 1, 64)
+        && isValidStr(data.productName, 1, 100)
+        && isValidStr(data.batchId, 1, 64)
+        && isValidStr(data.mfgDate, 8, 16)
+        && isValidStr(data.expiryDate, 8, 16)
+        && data.requestedQtyKg is number && data.requestedQtyKg >= 0
+        && data.dispatchedQtyKg is number && data.dispatchedQtyKg >= 0
+        && data.receivedQtyKg is number && data.receivedQtyKg >= 0
+        && data.shortageOrDamageKg is number && data.shortageOrDamageKg >= 0
+        && data.transferCostINR is number && data.transferCostINR >= 0
+        && data.status in ['REQUESTED', 'APPROVED', 'DISPATCHED', 'RECEIVED', 'RECONCILED', 'DISPUTED']
+        && isValidStr(data.requestedBy, 1, 80)
+        && isValidOptStr(data, 'approvedBy', 80)
+        && isValidOptStr(data, 'receivedBy', 80)
+        && isValidOptStr(data, 'disputeNote', 280)
+        && isValidId(data.createdByUid)
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidSalesInvoice(data) {
+      return data.keys().hasAll([
+          'id', 'timestamp', 'branchId', 'channel', 'customerName', 'items',
+          'subtotalINR', 'discountINR', 'gstINR', 'deliveryAndPackagingExtraINR',
+          'totalINR', 'paymentMethod', 'cashier',
+          'createdByUid', 'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'timestamp', 'branchId', 'channel', 'customerName',
+          'customerPhone', 'campaignId', 'items', 'subtotalINR', 'discountINR',
+          'gstINR', 'deliveryAndPackagingExtraINR', 'totalINR', 'paymentMethod',
+          'cashier', 'createdByUid', 'ownerUid', 'authorizedUids',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.timestamp, 1, 32)
+        && isValidBranchId(data.branchId)
+        && data.channel in ['COUNTER', 'BULK_WEDDING', 'ONLINE_DELIVERY']
+        && isValidStr(data.customerName, 1, 100)
+        && isValidOptStr(data, 'customerPhone', 32)
+        && isValidOptStr(data, 'campaignId', 64)
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map
+        && data.subtotalINR is number && data.subtotalINR >= 0
+        && data.discountINR is number && data.discountINR >= 0
+        && data.gstINR is number && data.gstINR >= 0
+        && data.deliveryAndPackagingExtraINR is number && data.deliveryAndPackagingExtraINR >= 0
+        && data.totalINR is number && data.totalINR >= 0
+        && data.paymentMethod in ['UPI', 'CASH', 'CARD', 'BANK_TRANSFER']
+        && isValidStr(data.cashier, 1, 80)
+        && isValidId(data.createdByUid)
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidBulkOrder(data) {
+      return data.keys().hasAll([
+          'id', 'eventName', 'customerName', 'branchId', 'dueDate', 'productId',
+          'productName', 'quantityKg', 'advancePaidINR', 'totalValueINR', 'status',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'eventName', 'customerName', 'branchId', 'dueDate', 'productId',
+          'productName', 'quantityKg', 'advancePaidINR', 'totalValueINR', 'status',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.eventName, 1, 120)
+        && isValidStr(data.customerName, 1, 100)
+        && isValidBranchId(data.branchId)
+        && isValidStr(data.dueDate, 8, 16)
+        && isValidStr(data.productId, 1, 64)
+        && isValidStr(data.productName, 1, 100)
+        && data.quantityKg is number && data.quantityKg > 0
+        && data.advancePaidINR is number && data.advancePaidINR >= 0
+        && data.totalValueINR is number && data.totalValueINR >= 0
+        && data.status in ['CONFIRMED', 'IN_PRODUCTION', 'DELIVERED']
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidMarketingCampaign(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'channel', 'startDate', 'endDate', 'status', 'spendINR',
+          'ordersAttributed', 'revenueINR', 'baselineExpectedRevenueINR',
+          'productCostINR', 'otherVariableCostsINR', 'newCustomers',
+          'returningCustomers', 'attributionConfidencePct', 'topProductId',
+          'bestBranchId', 'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'channel', 'startDate', 'endDate', 'status', 'spendINR',
+          'ordersAttributed', 'revenueINR', 'baselineExpectedRevenueINR',
+          'productCostINR', 'otherVariableCostsINR', 'newCustomers',
+          'returningCustomers', 'attributionConfidencePct', 'topProductId',
+          'bestBranchId', 'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.name, 1, 120)
+        && data.channel in ['FESTIVAL', 'WHATSAPP', 'SOCIAL_ADS', 'LOCAL_BANNER', 'LOYALTY', 'CORPORATE']
+        && isValidStr(data.startDate, 8, 16)
+        && isValidStr(data.endDate, 8, 16)
+        && data.status in ['ACTIVE', 'COMPLETED', 'PLANNED']
+        && data.spendINR is number && data.spendINR >= 0
+        && data.ordersAttributed is number && data.ordersAttributed >= 0
+        && data.revenueINR is number && data.revenueINR >= 0
+        && data.baselineExpectedRevenueINR is number && data.baselineExpectedRevenueINR >= 0
+        && data.productCostINR is number && data.productCostINR >= 0
+        && data.otherVariableCostsINR is number && data.otherVariableCostsINR >= 0
+        && data.newCustomers is number && data.newCustomers >= 0
+        && data.returningCustomers is number && data.returningCustomers >= 0
+        && data.attributionConfidencePct is number && data.attributionConfidencePct >= 0 && data.attributionConfidencePct <= 100
+        && isValidStr(data.topProductId, 1, 64)
+        && isValidBranchId(data.bestBranchId)
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidExpenseRecord(data) {
+      return data.keys().hasAll([
+          'id', 'date', 'branchId', 'category', 'description', 'amountINR',
+          'paymentMode', 'createdByUid',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'date', 'branchId', 'category', 'description', 'amountINR',
+          'paymentMode', 'createdByUid',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.date, 8, 16)
+        && isValidBranchId(data.branchId)
+        && data.category in ['RENT', 'SALARIES', 'UTILITIES_LPG', 'PACKAGING', 'TRANSPORT', 'MARKETING']
+        && isValidStr(data.description, 1, 240)
+        && data.amountINR is number && data.amountINR > 0
+        && data.paymentMode in ['UPI', 'CASH', 'CARD', 'BANK_TRANSFER']
+        && isValidId(data.createdByUid)
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidCustomerProfile(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'phone', 'segment', 'totalOrders', 'lifetimeSpendINR',
+          'loyaltyPoints', 'favoriteProduct', 'preferredBranchId',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'phone', 'segment', 'totalOrders', 'lifetimeSpendINR',
+          'loyaltyPoints', 'favoriteProduct', 'preferredBranchId',
+          'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.name, 1, 100)
+        && isValidStr(data.phone, 3, 32)
+        && data.segment in ['WEDDING_BULK', 'CORPORATE', 'LOYAL_REGULAR', 'FESTIVE']
+        && data.totalOrders is number && data.totalOrders >= 0
+        && data.lifetimeSpendINR is number && data.lifetimeSpendINR >= 0
+        && data.loyaltyPoints is number && data.loyaltyPoints >= 0
+        && isValidStr(data.favoriteProduct, 1, 100)
+        && isValidBranchId(data.preferredBranchId)
+        && hasValidBaseMeta(data);
+    }
+
+    function isValidShiftClosing(data) {
+      return data.keys().hasAll([
+          'id', 'date', 'closedAt', 'branchId', 'shiftLabel', 'closedBy',
+          'openingCashFloatINR', 'expectedCashSalesINR', 'expectedUpiINR',
+          'expectedCardINR', 'expectedBankTransferINR', 'cashExpensesINR',
+          'expectedDrawerCashINR', 'countedCashINR', 'countedUpiINR',
+          'countedCardINR', 'cashVarianceINR', 'digitalVarianceINR',
+          'totalSalesINR', 'totalGstINR', 'invoiceCount', 'status',
+          'createdByUid', 'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'date', 'closedAt', 'branchId', 'shiftLabel', 'closedBy',
+          'openingCashFloatINR', 'expectedCashSalesINR', 'expectedUpiINR',
+          'expectedCardINR', 'expectedBankTransferINR', 'cashExpensesINR',
+          'expectedDrawerCashINR', 'countedCashINR', 'countedUpiINR',
+          'countedCardINR', 'cashVarianceINR', 'digitalVarianceINR',
+          'totalSalesINR', 'totalGstINR', 'invoiceCount', 'status', 'notes',
+          'createdByUid', 'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.date, 8, 16)
+        && isValidStr(data.closedAt, 8, 32)
+        && isValidBranchId(data.branchId)
+        && data.shiftLabel in ['MORNING', 'EVENING', 'FULL_DAY']
+        && isValidStr(data.closedBy, 1, 80)
+        && data.openingCashFloatINR is number && data.openingCashFloatINR >= 0
+        && data.expectedCashSalesINR is number && data.expectedCashSalesINR >= 0
+        && data.expectedUpiINR is number && data.expectedUpiINR >= 0
+        && data.expectedCardINR is number && data.expectedCardINR >= 0
+        && data.expectedBankTransferINR is number && data.expectedBankTransferINR >= 0
+        && data.cashExpensesINR is number && data.cashExpensesINR >= 0
+        && data.expectedDrawerCashINR is number
+        && data.countedCashINR is number && data.countedCashINR >= 0
+        && data.countedUpiINR is number && data.countedUpiINR >= 0
+        && data.countedCardINR is number && data.countedCardINR >= 0
+        && data.cashVarianceINR is number
+        && data.digitalVarianceINR is number
+        && data.totalSalesINR is number && data.totalSalesINR >= 0
+        && data.totalGstINR is number && data.totalGstINR >= 0
+        && data.invoiceCount is number && data.invoiceCount >= 0
+        && data.status in ['BALANCED', 'SHORT', 'EXCESS']
+        && isValidOptStr(data, 'notes', 280)
+        && isValidId(data.createdByUid)
+        && hasValidBaseMeta(data);
+    }
+
+    // =========================================================================
+    // Staff Directory & Split PII Isolation
+    // =========================================================================
+    match /staff/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && (request.auth.uid == uid || isOwner());
+      allow list: if isVerifiedUser() && (
+        isBootstrappedOwner()
+        || resource.data.uid == request.auth.uid
+        || request.auth.uid in resource.data.authorizedUids
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidStaffMember(incoming())
+        && incoming().uid == uid
+        && hasValidCreateTimestamps()
+        && (
+          isOwner()
+          || (isBootstrappedOwner() && request.auth.uid == uid && incoming().role == 'owner')
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidStaffMember(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'branchId', 'active', 'authorizedUids', 'updatedAt']))
+          || (request.auth.uid == uid && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+      allow delete: if isVerifiedUser() && isValidId(uid) && isOwner() && uid != request.auth.uid;
+
+      match /private/{docId} {
+        allow get: if isVerifiedUser() && isValidId(uid) && docId == 'profile' && (request.auth.uid == uid || isOwner());
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(uid)
+          && docId == 'profile'
+          && isValidStaffPrivateProfile(incoming())
+          && incoming().uid == uid
+          && hasValidCreateTimestamps()
+          && (request.auth.uid == uid || isOwner());
+        allow update: if isVerifiedUser()
+          && isValidId(uid)
+          && docId == 'profile'
+          && isValidStaffPrivateProfile(incoming())
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (request.auth.uid == uid || isOwner())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(uid) && docId == 'profile' && isOwner();
+      }
+    }
+
+    // =========================================================================
+    // Tenant Shop Root & 13 ERP Subcollections (Master Gate Enforced)
+    // =========================================================================
+    match /shops/{shopId} {
+      allow get: if isVerifiedUser() && isValidId(shopId) && isActiveStaff();
+      allow list: if isVerifiedUser() && (
+        isBootstrappedOwner()
+        || request.auth.uid in resource.data.authorizedUids
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(shopId)
+        && isValidShopWorkspace(incoming())
+        && incoming().shopId == shopId
+        && incoming().ownerUid == request.auth.uid
+        && hasValidCreateTimestamps()
+        && isOwner();
+      allow update: if isVerifiedUser()
+        && isValidId(shopId)
+        && isValidShopWorkspace(incoming())
+        && incoming().shopId == existing().shopId
+        && hasValidUpdateTimestamps()
+        && isOwner()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'firmName', 'todayDate', 'authorizedUids', 'seeded', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      match /branches/{branchId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(branchId) && shopExists(shopId) && isActiveStaff();
+        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(branchId) && isValidBranch(incoming()) && incoming().id == branchId && hasValidCreateTimestamps() && shopExists(shopId) && isOwner();
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(branchId) && isValidBranch(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && isOwner()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'location', 'type', 'manager', 'dailyOverheadINR', 'monthlyRentINR', 'authorizedUids', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(branchId) && shopExists(shopId) && isOwner();
+      }
+
+      match /rawMaterials/{materialId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(materialId) && shopExists(shopId) && isActiveStaff();
+        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(materialId) && isValidRawMaterial(incoming()) && incoming().id == materialId && hasValidCreateTimestamps() && shopExists(shopId) && isOwner();
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(materialId) && isValidRawMaterial(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && (
+          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'category', 'unit', 'costPerUnitINR', 'reorderLevel', 'safetyBuffer', 'preferredSupplierId', 'authorizedUids', 'updatedAt']))
+          || (isHalwai() && incoming().diff(existing()).affectedKeys().hasOnly(['costPerUnitINR', 'updatedAt']))
+        );
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(materialId) && shopExists(shopId) && isOwner();
+      }
+
+      match /suppliers/{supplierId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(supplierId) && shopExists(shopId) && isActiveStaff();
+        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(supplierId) && isValidSupplier(incoming()) && incoming().id == supplierId && hasValidCreateTimestamps() && shopExists(shopId) && isOwner();
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(supplierId) && isValidSupplier(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && isOwner()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'city', 'category', 'phone', 'onTimeRatePct', 'qualityScorePct', 'paymentTerms', 'authorizedUids', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(supplierId) && shopExists(shopId) && isOwner();
+      }
+
+      match /products/{productId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(productId) && shopExists(shopId) && isActiveStaff();
+        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(productId) && isValidProduct(incoming()) && incoming().id == productId && hasValidCreateTimestamps() && shopExists(shopId) && isOwner();
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(productId) && isValidProduct(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && isOwner()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'hindiName', 'category', 'sellingPricePerKg', 'shelfLifeDays', 'storageType', 'yesterdaySalesKg', 'avg7DaySalesKg', 'avg15DaySalesKg', 'avg30DaySalesKg', 'imageUrl', 'authorizedUids', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(productId) && shopExists(shopId) && isOwner();
+      }
+
+      match /recipes/{recipeId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(recipeId) && shopExists(shopId) && isActiveStaff();
+        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(recipeId) && isValidRecipe(incoming()) && incoming().id == recipeId && hasValidCreateTimestamps() && shopExists(shopId) && isOwner();
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(recipeId) && isValidRecipe(incoming()) && incoming().id == existing().id && incoming().productId == existing().productId && hasValidUpdateTimestamps() && shopExists(shopId) && isOwner()
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'version', 'standardBatchOutputKg', 'expectedCookingLossPct', 'expectedDurationMin',
+            'locked', 'labourCostPerKg', 'fuelElectricityPerKg', 'packagingCostPerKg',
+            'otherIngredientCostPerKg', 'reusableByProductNote', 'ingredients',
+            'processSteps', 'qualityStandards', 'controlThresholds', 'versionHistory',
+            'authorizedUids', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(recipeId) && shopExists(shopId) && isOwner();
+      }
+
+      match /ledger/{entryId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(entryId) && shopExists(shopId) && isActiveStaff();
+        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow create: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(entryId)
+          && isValidLedgerEntry(incoming())
+          && incoming().id == entryId
+          && incoming().createdByUid == request.auth.uid
+          && hasValidCreateTimestamps()
+          && shopExists(shopId)
+          && (
+            isOwner()
+            || (isHalwai() && incoming().type in ['PURCHASE_RECEIPT', 'PRODUCTION_CONSUMPTION', 'PRODUCTION_OUTPUT', 'TRANSFER_OUT', 'WASTAGE'])
+            || (isCashier() && incoming().type in ['SALE', 'RETURN', 'TRANSFER_IN', 'TRANSIT_LOSS', 'WASTAGE'])
+          );
+        // Append-only ledger: never mutable after creation
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(entryId) && shopExists(shopId) && isOwner();
+      }
+
+      match /batches/{batchId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(batchId) && shopExists(shopId) && isActiveStaff();
+        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow create: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(batchId)
+          && isValidProductionBatch(incoming())
+          && incoming().id == batchId
+          && incoming().createdByUid == request.auth.uid
+          && hasValidCreateTimestamps()
+          && shopExists(shopId)
+          && isHalwai();
+        allow update: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(batchId)
+          && isValidProductionBatch(incoming())
+          && incoming().id == existing().id
+          && incoming().createdByUid == existing().createdByUid
+          && hasValidUpdateTimestamps()
+          && shopExists(shopId)
+          && (
+            // Tier 1: Owner override & review approval
+            (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['reviewStatus', 'supervisorNote', 'supervisorName', 'stageMeasurements', 'processDeviationNote', 'status', 'authorizedUids', 'updatedAt']))
+            // Tier 2: Halwai stage measurement & deviation update (blocked once APPROVED)
+            || (isHalwai() && (!('reviewStatus' in existing()) || existing().reviewStatus != 'APPROVED') && incoming().diff(existing()).affectedKeys().hasOnly(['stageMeasurements', 'processDeviationNote', 'supervisorNote', 'updatedAt']))
+          );
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(batchId) && shopExists(shopId) && isOwner();
+      }
+
+      match /transfers/{transferId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(transferId) && shopExists(shopId) && isActiveStaff();
+        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow create: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(transferId)
+          && isValidBranchTransfer(incoming())
+          && incoming().id == transferId
+          && incoming().createdByUid == request.auth.uid
+          && hasValidCreateTimestamps()
+          && shopExists(shopId)
+          && isActiveStaff();
+        allow update: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(transferId)
+          && isValidBranchTransfer(incoming())
+          && incoming().id == existing().id
+          && incoming().createdByUid == existing().createdByUid
+          && hasValidUpdateTimestamps()
+          && shopExists(shopId)
+          && (
+            // Tier 1: Owner full dispatch & reconciliation override
+            (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dispatchedQtyKg', 'receivedQtyKg', 'shortageOrDamageKg', 'approvedBy', 'receivedBy', 'disputeNote', 'authorizedUids', 'updatedAt']))
+            // Tier 2a: Halwai dispatching a requested transfer
+            || (isHalwai() && existing().status == 'REQUESTED' && incoming().status == 'DISPATCHED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dispatchedQtyKg', 'approvedBy', 'updatedAt']))
+            // Tier 2b: Cashier receiving a dispatched manifest (blocked once RECONCILED)
+            || (isCashier() && existing().status != 'RECONCILED' && incoming().status in ['RECEIVED', 'RECONCILED', 'DISPUTED'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receivedQtyKg', 'shortageOrDamageKg', 'receivedBy', 'disputeNote', 'updatedAt']))
+          );
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(transferId) && shopExists(shopId) && isOwner();
+      }
+
+      match /sales/{saleId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(saleId) && shopExists(shopId) && isCashier();
+        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow create: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(saleId)
+          && isValidSalesInvoice(incoming())
+          && incoming().id == saleId
+          && incoming().createdByUid == request.auth.uid
+          && hasValidCreateTimestamps()
+          && shopExists(shopId)
+          && isCashier();
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(saleId) && shopExists(shopId) && isOwner();
+      }
+
+      match /bulkOrders/{orderId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(orderId) && shopExists(shopId) && isActiveStaff();
+        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(orderId) && isValidBulkOrder(incoming()) && incoming().id == orderId && hasValidCreateTimestamps() && shopExists(shopId) && isCashier();
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(orderId) && isValidBulkOrder(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && (
+          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'advancePaidINR', 'quantityKg', 'dueDate', 'authorizedUids', 'updatedAt']))
+          || ((isHalwai() || isCashier()) && existing().status != 'DELIVERED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(orderId) && shopExists(shopId) && isOwner();
+      }
+
+      match /campaigns/{campaignId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(campaignId) && shopExists(shopId) && isActiveStaff();
+        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(campaignId) && isValidMarketingCampaign(incoming()) && incoming().id == campaignId && hasValidCreateTimestamps() && shopExists(shopId) && isOwner();
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(campaignId) && isValidMarketingCampaign(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && isOwner()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'spendINR', 'ordersAttributed', 'revenueINR', 'productCostINR', 'otherVariableCostsINR', 'newCustomers', 'returningCustomers', 'authorizedUids', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(campaignId) && shopExists(shopId) && isOwner();
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(expenseId) && shopExists(shopId) && isOwner();
+        allow list: if isVerifiedUser() && (isBootstrappedOwner() || resource.data.ownerUid == request.auth.uid);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(expenseId) && isValidExpenseRecord(incoming()) && incoming().id == expenseId && incoming().createdByUid == request.auth.uid && hasValidCreateTimestamps() && shopExists(shopId) && isOwner();
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(expenseId) && shopExists(shopId) && isOwner();
+      }
+
+      match /customers/{customerId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(customerId) && shopExists(shopId) && isCashier();
+        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow create: if isVerifiedUser() && isValidId(shopId) && isValidId(customerId) && isValidCustomerProfile(incoming()) && incoming().id == customerId && hasValidCreateTimestamps() && shopExists(shopId) && isCashier();
+        allow update: if isVerifiedUser() && isValidId(shopId) && isValidId(customerId) && isValidCustomerProfile(incoming()) && incoming().id == existing().id && hasValidUpdateTimestamps() && shopExists(shopId) && isCashier()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['totalOrders', 'lifetimeSpendINR', 'loyaltyPoints', 'favoriteProduct', 'segment', 'authorizedUids', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(customerId) && shopExists(shopId) && isOwner();
+      }
+
+      match /shiftClosings/{closingId} {
+        allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(closingId) && shopExists(shopId) && isCashier();
+        allow list: if isVerifiedUser() && (isBootstrappedOwner() || request.auth.uid in resource.data.authorizedUids);
+        allow create: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(closingId)
+          && isValidShiftClosing(incoming())
+          && incoming().id == closingId
+          && incoming().createdByUid == request.auth.uid
+          && hasValidCreateTimestamps()
+          && shopExists(shopId)
+          && isCashier();
+        // Immutable audit Z-report record
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(closingId) && shopExists(shopId) && isOwner();
+      }
+    }
+  }
+}

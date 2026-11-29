@@ -1,0 +1,6 @@
+{
+  "name": "MithaiMatrics — Sweet Shop Intelligence System",
+  "description": "Multi-branch sweet shop manufacturing ERP, central stock ledger, inter-branch transfers, multi-level profitability, marketing ROI, and bilingual AI business intelligence.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
