@@ -65,6 +65,25 @@ test('Raw material and finished goods balances are derived strictly from append-
   assert.ok(mainLots.length >= 4, 'Main kitchen should hold active finished goods lots');
   assert.ok(mainLots.some((l) => l.freshness === 'FRESH'));
 
+  const mainKajuKg = mainLots
+    .filter((l) => l.productId === 'prod-kaju-katli' && l.freshness !== 'EXPIRED')
+    .reduce((sum, l) => sum + l.quantityKg, 0);
+  assert.ok(mainKajuKg > 0, `MAIN should hold fresh Kaju Katli stock, got ${mainKajuKg} kg`);
+
+  const branchALots = deriveFinishedGoodsByBatch(
+    INITIAL_BUSINESS_STATE.ledger,
+    INITIAL_BUSINESS_STATE.todayDate,
+    'BRANCH_A'
+  );
+  const branchAKajuKg = branchALots
+    .filter((l) => l.productId === 'prod-kaju-katli' && l.freshness !== 'EXPIRED')
+    .reduce((sum, l) => sum + l.quantityKg, 0);
+  const branchAGulabKg = branchALots
+    .filter((l) => l.productId === 'prod-gulab-jamun' && l.freshness !== 'EXPIRED')
+    .reduce((sum, l) => sum + l.quantityKg, 0);
+  assert.ok(branchAKajuKg > 0, `BRANCH_A should hold fresh Kaju Katli stock, got ${branchAKajuKg} kg`);
+  assert.ok(branchAGulabKg > 0, `BRANCH_A should hold fresh Gulab Jamun stock, got ${branchAGulabKg} kg`);
+
   // Branch B has an expired Rasgulla lot flagged as EXPIRED relative to live todayDate
   const branchBLots = deriveFinishedGoodsByBatch(
     INITIAL_BUSINESS_STATE.ledger,

@@ -79,6 +79,10 @@
         "shopGstin": { "type": "string", "maxLength": 24 },
         "fssaiNo": { "type": "string", "maxLength": 24 },
         "upiVpa": { "type": "string", "maxLength": 100 },
+        "razorpayPaymentLink": { "type": "string", "maxLength": 240 },
+        "advanceMinOrderINR": { "type": "number" },
+        "defaultAdvancePct": { "type": "number" },
+        "catalogPublishedAt": { "type": "string", "maxLength": 40 },
         "shopPhone": { "type": "string", "maxLength": 32 },
         "shopAddress": { "type": "string", "maxLength": 240 },
         "invoicePrefix": { "type": "string", "maxLength": 16 },
@@ -587,27 +591,70 @@
     },
     "StorefrontOrder": {
       "title": "StorefrontOrder",
-      "description": "Online menu order, festive gift box booking, or wedding bulk enquiry submitted via the customer website.",
+      "description": "Online menu order, festive gift box booking, or wedding bulk enquiry submitted via the public customer website.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "createdAt": { "type": "string", "maxLength": 32 },
+        "orderCode": { "type": "string", "maxLength": 32 },
+        "createdAtLabel": { "type": "string", "maxLength": 32 },
         "type": { "type": "string", "enum": ["ONLINE_ORDER", "GIFT_BOX", "WEDDING_ENQUIRY"] },
         "customerName": { "type": "string", "maxLength": 100 },
         "customerPhone": { "type": "string", "maxLength": 32 },
-        "customerEmail": { "type": "string", "maxLength": 120 },
-        "pickupOrDeliveryBranchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "deliveryDate": { "type": "string", "maxLength": 16 },
-        "itemsSummary": { "type": "string", "maxLength": 600 },
+        "itemsSummary": { "type": "string", "maxLength": 400 },
         "estimatedTotalINR": { "type": "number" },
+        "giftBoxType": { "type": "string", "maxLength": 64 },
         "guestCount": { "type": "number" },
-        "notes": { "type": "string", "maxLength": 400 },
-        "status": { "type": "string", "enum": ["NEW", "CONFIRMED", "PREPARING", "COMPLETED"] },
+        "advancePercent": { "type": "number" },
+        "advanceAmountINR": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["PAY_ON_PICKUP", "UPI_ADVANCE", "RAZORPAY_ADVANCE"] },
+        "paymentStatus": { "type": "string", "enum": ["UNPAID", "ADVANCE_SUBMITTED", "ADVANCE_VERIFIED", "PAID"] },
+        "paymentUtr": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 320 },
+        "status": { "type": "string", "enum": ["NEW", "CONFIRMED", "DISPATCHED", "PREPARING", "COMPLETED"] },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "authorizedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderCode", "createdAtLabel", "type", "customerName", "customerPhone", "branchId", "deliveryDate", "itemsSummary", "estimatedTotalINR", "status", "ownerUid", "authorizedUids", "createdAt", "updatedAt"]
+    },
+    "PublicStorefrontConfig": {
+      "title": "PublicStorefrontConfig",
+      "description": "Non-PII public routing metadata allowing unauthenticated storefront orders to reach active shop staff in real time.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "maxLength": 128 },
         "authorizedUids": { "type": "array" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "createdAt", "type", "customerName", "customerPhone", "pickupOrDeliveryBranchId", "deliveryDate", "itemsSummary", "estimatedTotalINR", "status", "ownerUid", "authorizedUids", "updatedAt"]
+      "required": ["shopId", "ownerUid", "authorizedUids", "updatedAt"]
+    },
+    "PublicCatalogSnapshot": {
+      "title": "PublicCatalogSnapshot",
+      "description": "Non-PII published menu, branch list, advance payment settings, and live branch stock availability for unauthenticated customer website visitors.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "firmName": { "type": "string", "maxLength": 120 },
+        "shopAddress": { "type": "string", "maxLength": 240 },
+        "shopPhone": { "type": "string", "maxLength": 32 },
+        "shopGstin": { "type": "string", "maxLength": 24 },
+        "upiVpa": { "type": "string", "maxLength": 100 },
+        "razorpayPaymentLink": { "type": "string", "maxLength": 240 },
+        "advanceMinOrderINR": { "type": "number" },
+        "defaultAdvancePct": { "type": "number" },
+        "taxScheme": { "type": "string", "enum": ["REGULAR_5_PCT", "COMPOSITION_SCHEME"] },
+        "compositionTaxRatePct": { "type": "number" },
+        "todayDate": { "type": "string", "maxLength": 16 },
+        "publishedAt": { "type": "string", "maxLength": 40 },
+        "branches": { "type": "array", "description": "Bounded list (max 20) of public branch locations" },
+        "products": { "type": "array", "description": "Bounded list (max 80) of menu items with live branch stock availability" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "firmName", "shopAddress", "shopPhone", "shopGstin", "upiVpa", "advanceMinOrderINR", "defaultAdvancePct", "taxScheme", "compositionTaxRatePct", "todayDate", "publishedAt", "branches", "products", "updatedAt"]
     }
   },
   "firestore": {
@@ -622,6 +669,10 @@
     "/shops/{shopId}": {
       "schema": { "$ref": "#/entities/ShopWorkspace" },
       "description": "Multi-tenant shop root workspace document."
+    },
+    "/shops/{shopId}/public/{docId}": {
+      "schema": { "$ref": "#/entities/PublicStorefrontConfig" },
+      "description": "Non-PII public storefront routing doc (docId == 'storefront') and published live menu & stock snapshot (docId == 'catalog', schema PublicCatalogSnapshot)."
     },
     "/shops/{shopId}/members/{uid}": {
       "schema": { "$ref": "#/entities/ShopMember" },

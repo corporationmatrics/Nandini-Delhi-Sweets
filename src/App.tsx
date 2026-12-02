@@ -267,6 +267,8 @@ function MithaiMatricsApp() {
       <Suspense fallback={<ViewLoadingFallback label="Opening Customer Website…" />}>
         <CustomerStorefrontView
           state={store.state}
+          theme={store.theme}
+          onChangeTheme={store.setTheme}
           onOpenStaffErp={() => setShowStorefront(false)}
           onSubmitOrder={store.submitStorefrontOrder}
         />
@@ -362,6 +364,7 @@ function MithaiMatricsApp() {
             onUpdateBulkOrderStatus={store.updateBulkOrderStatus}
             onSetTaxScheme={store.setTaxScheme}
             onUpdateStorefrontOrderStatus={store.updateStorefrontOrderStatus}
+            onUpdateStorefrontOrderPaymentStatus={store.updateStorefrontOrderPaymentStatus}
             printer={printer}
             onOpenThermalPreview={setActivePrintRequest}
           />
@@ -468,6 +471,8 @@ function MithaiMatricsApp() {
             onResetDemoData={store.resetDemoData}
             onUpsertStaffInvite={store.upsertStaffInvite}
             onDeleteStaffInvite={store.deleteStaffInvite}
+            onPublishPublicCatalog={store.publishPublicCatalog}
+            onOpenStorefront={() => setShowStorefront(true)}
             onNavigate={handleSelectModule}
           />
         )}

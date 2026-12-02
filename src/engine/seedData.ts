@@ -1301,8 +1301,30 @@ export function buildInitialBusinessState(todayDate: string = getTodayIsoDate())
     },
   ];
 
-  // Stock fresh finished goods lots for ALL 21 products at MAIN and top/CG sellers at Branch A & B
-  const fgSeedLedger: StockLedgerEntry[] = [];
+  const dPlus14 = shiftIsoDate(todayDate, 14);
+
+  // Stock fresh finished goods lots for ALL 21 products at MAIN and retail counters at Branch A & B
+  const fgSeedLedger: StockLedgerEntry[] = [
+    // Fresh morning Kaju Katli batch at Central Kitchen so MAIN holds healthy counter stock after bulk sales
+    {
+      id: 'LED-FG-MAIN-KK2',
+      timestamp: `${todayDate} 06:45`,
+      type: 'PRODUCTION_OUTPUT',
+      itemKind: 'FINISHED_GOOD',
+      itemId: 'prod-kaju-katli',
+      itemName: 'Kaju Katli (Silver Vark)',
+      branchId: 'MAIN',
+      quantityDelta: 32,
+      unit: 'kg',
+      unitCostINR: 650,
+      batchId: 'BCH-KK-02',
+      mfgDate: todayDate,
+      expiryDate: dPlus14,
+      referenceId: 'BCH-KK-02',
+      actor: 'Central Kitchen',
+      note: 'Fresh morning Kaju Katli lot for flagship counter & online orders',
+    },
+  ];
   for (let idx = 0; idx < INITIAL_PRODUCTS.length; idx++) {
     const prod = INITIAL_PRODUCTS[idx];
     const recipe = INITIAL_RECIPES.find((r) => r.productId === prod.id);
@@ -1326,7 +1348,7 @@ export function buildInitialBusinessState(todayDate: string = getTodayIsoDate())
       prod.id === 'prod-gulab-jamun'
         ? 49
         : prod.id === 'prod-kaju-katli'
-          ? 40.4
+          ? 45
           : prod.id === 'prod-rasgulla'
             ? 46
             : prod.id === 'prod-motichoor-ladoo'
@@ -1352,48 +1374,68 @@ export function buildInitialBusinessState(todayDate: string = getTodayIsoDate())
       note: `Fresh counter lot produced for ${prod.name}`,
     });
 
-    if (idx < 14) {
-      const brAQty = prod.id === 'prod-kaju-katli' ? 14 : prod.id === 'prod-motichoor-ladoo' ? 18 : 8;
-      const brBQty = prod.id === 'prod-rasgulla' ? 17 : 6;
-      fgSeedLedger.push(
-        {
-          id: `LED-FG-BRA-${idx + 1}`,
-          timestamp: `${todayDate} 08:${String(10 + idx).padStart(2, '0')}`,
-          type: 'TRANSFER_IN',
-          itemKind: 'FINISHED_GOOD',
-          itemId: prod.id,
-          itemName: prod.name,
-          branchId: 'BRANCH_A',
-          quantityDelta: brAQty,
-          unit: 'kg',
-          unitCostINR: unitCost,
-          batchId,
-          mfgDate,
-          expiryDate,
-          referenceId: `TRF-OPEN-A-${idx + 1}`,
-          actor: 'Meena Sahu',
-          note: 'Morning retail tray stock received at Civil Lines',
-        },
-        {
-          id: `LED-FG-BRB-${idx + 1}`,
-          timestamp: `${todayDate} 08:${String(30 + idx).padStart(2, '0')}`,
-          type: 'TRANSFER_IN',
-          itemKind: 'FINISHED_GOOD',
-          itemId: prod.id,
-          itemName: prod.name,
-          branchId: 'BRANCH_B',
-          quantityDelta: brBQty,
-          unit: 'kg',
-          unitCostINR: unitCost,
-          batchId,
-          mfgDate,
-          expiryDate,
-          referenceId: `TRF-OPEN-B-${idx + 1}`,
-          actor: 'Suresh Tiwari',
-          note: 'Morning retail tray stock received at Pandri Market',
-        }
-      );
-    }
+    const brAQty =
+      prod.id === 'prod-kaju-katli'
+        ? 42
+        : prod.id === 'prod-gulab-jamun'
+          ? 38
+          : prod.id === 'prod-khurma'
+            ? 28
+            : prod.id === 'prod-motichoor-ladoo'
+              ? 18
+              : idx < 14
+                ? 8
+                : 5;
+    const brBQty =
+      prod.id === 'prod-rasgulla'
+        ? 17
+        : prod.id === 'prod-motichoor-ladoo'
+          ? 20
+          : prod.id === 'prod-kaju-katli'
+            ? 14
+            : prod.id === 'prod-gulab-jamun'
+              ? 14
+              : idx < 14
+                ? 6
+                : 4;
+    fgSeedLedger.push(
+      {
+        id: `LED-FG-BRA-${idx + 1}`,
+        timestamp: `${todayDate} 08:${String(10 + idx).padStart(2, '0')}`,
+        type: 'TRANSFER_IN',
+        itemKind: 'FINISHED_GOOD',
+        itemId: prod.id,
+        itemName: prod.name,
+        branchId: 'BRANCH_A',
+        quantityDelta: brAQty,
+        unit: 'kg',
+        unitCostINR: unitCost,
+        batchId,
+        mfgDate,
+        expiryDate,
+        referenceId: `TRF-OPEN-A-${idx + 1}`,
+        actor: 'Meena Sahu',
+        note: 'Morning retail tray stock received at Civil Lines',
+      },
+      {
+        id: `LED-FG-BRB-${idx + 1}`,
+        timestamp: `${todayDate} 08:${String(30 + idx).padStart(2, '0')}`,
+        type: 'TRANSFER_IN',
+        itemKind: 'FINISHED_GOOD',
+        itemId: prod.id,
+        itemName: prod.name,
+        branchId: 'BRANCH_B',
+        quantityDelta: brBQty,
+        unit: 'kg',
+        unitCostINR: unitCost,
+        batchId,
+        mfgDate,
+        expiryDate,
+        referenceId: `TRF-OPEN-B-${idx + 1}`,
+        actor: 'Suresh Tiwari',
+        note: 'Morning retail tray stock received at Pandri Market',
+      }
+    );
   }
 
   const operationalLedger: StockLedgerEntry[] = [

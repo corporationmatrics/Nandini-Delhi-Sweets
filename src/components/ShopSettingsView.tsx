@@ -6,12 +6,15 @@ import {
   CheckCircle2,
   ChefHat,
   Copy,
+  CreditCard,
   Edit3,
   ExternalLink,
+  Globe,
   Mail,
   MessageCircle,
   PackagePlus,
   Plus,
+  Radio,
   Receipt,
   RefreshCw,
   Rocket,
@@ -32,6 +35,7 @@ import {
   type StaffRole,
 } from '../engine/firestoreValidation';
 import { formatINR } from '../engine/ledger';
+import { buildPublicCatalogSnapshot, isValidRazorpayUrl } from '../engine/publicCatalog';
 import {
   computeGoLiveReadiness,
   formatInvoiceId,
@@ -108,6 +112,14 @@ interface ShopSettingsViewProps {
     invitedBy?: string;
   }) => StaffInviteRecord | null;
   onDeleteStaffInvite: (inviteId: string) => void;
+  onPublishPublicCatalog?: () => Promise<{
+    publishedAt: string;
+    synced: boolean;
+    inStockCount: number;
+    soldOutCount: number;
+    error?: string;
+  }>;
+  onOpenStorefront?: () => void;
   onNavigate: (module: ModuleId) => void;
 }
 
@@ -149,10 +161,13 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
   onResetDemoData,
   onUpsertStaffInvite,
   onDeleteStaffInvite,
+  onPublishPublicCatalog,
+  onOpenStorefront,
   onNavigate,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>('profile');
   const [toast, setToast] = useState<string | null>(null);
+  const [isPublishingCatalog, setIsPublishingCatalog] = useState(false);
 
   const flashToast = (message: string) => {
     setToast(message);
@@ -188,6 +203,13 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
   const [shopGstin, setShopGstin] = useState(state.shopGstin ?? '');
   const [fssaiNo, setFssaiNo] = useState(state.fssaiNo ?? '');
   const [upiVpa, setUpiVpa] = useState(state.upiVpa ?? '');
+  const [razorpayPaymentLink, setRazorpayPaymentLink] = useState(state.razorpayPaymentLink ?? '');
+  const [defaultAdvancePct, setDefaultAdvancePct] = useState(
+    String(state.defaultAdvancePct ?? 25)
+  );
+  const [advanceMinOrderINR, setAdvanceMinOrderINR] = useState(
+    String(state.advanceMinOrderINR ?? 1500)
+  );
   const [shopPhone, setShopPhone] = useState(state.shopPhone ?? '');
   const [shopAddress, setShopAddress] = useState(state.shopAddress ?? '');
   const [taxScheme, setTaxScheme] = useState<TaxScheme>(state.taxScheme);
@@ -198,11 +220,21 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
   );
   const [profileErrors, setProfileErrors] = useState<string[]>([]);
 
+  const catalogPreview = useMemo(() => buildPublicCatalogSnapshot(state), [state]);
+  const catalogInStockCount = useMemo(
+    () => catalogPreview.products.filter((p) => p.inStock).length,
+    [catalogPreview]
+  );
+  const catalogSoldOutCount = catalogPreview.products.length - catalogInStockCount;
+
   useEffect(() => {
     setFirmName(state.firmName ?? '');
     setShopGstin(state.shopGstin ?? '');
     setFssaiNo(state.fssaiNo ?? '');
     setUpiVpa(state.upiVpa ?? '');
+    setRazorpayPaymentLink(state.razorpayPaymentLink ?? '');
+    setDefaultAdvancePct(String(state.defaultAdvancePct ?? 25));
+    setAdvanceMinOrderINR(String(state.advanceMinOrderINR ?? 1500));
     setShopPhone(state.shopPhone ?? '');
     setShopAddress(state.shopAddress ?? '');
     setTaxScheme(state.taxScheme);
@@ -214,6 +246,9 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
     state.shopGstin,
     state.fssaiNo,
     state.upiVpa,
+    state.razorpayPaymentLink,
+    state.defaultAdvancePct,
+    state.advanceMinOrderINR,
     state.shopPhone,
     state.shopAddress,
     state.taxScheme,
@@ -238,6 +273,9 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
     if (!fssaiCheck.valid && fssaiCheck.message) errs.push(fssaiCheck.message);
     const upiCheck = validateUpiVpa(upiVpa);
     if (!upiCheck.valid && upiCheck.message) errs.push(upiCheck.message);
+    if (razorpayPaymentLink.trim() && !isValidRazorpayUrl(razorpayPaymentLink)) {
+      errs.push('Razorpay / Payment Link must be a valid HTTPS URL (e.g. https://razorpay.me/@yourshop).');
+    }
 
     if (errs.length > 0) {
       setProfileErrors(errs);
@@ -250,6 +288,9 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
       shopGstin: gstCheck.normalized,
       fssaiNo: fssaiCheck.normalized,
       upiVpa: upiCheck.normalized,
+      razorpayPaymentLink: razorpayPaymentLink.trim(),
+      defaultAdvancePct: Math.max(10, Math.min(100, parseInt(defaultAdvancePct, 10) || 25)),
+      advanceMinOrderINR: Math.max(0, parseInt(advanceMinOrderINR, 10) || 0),
       shopPhone: shopPhone.trim(),
       shopAddress: shopAddress.trim(),
       taxScheme,
@@ -257,7 +298,28 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
       invoicePrefix: sanitizeInvoicePrefix(invoicePrefix),
       nextInvoiceNumber: Math.max(1, parseInt(nextInvoiceNumber, 10) || 1),
     });
-    flashToast('Shop profile, invoice numbering & thermal receipt branding updated.');
+    flashToast('Shop profile, online advance rules & thermal receipt branding updated.');
+  };
+
+  const handlePublishLiveCatalog = async () => {
+    if (!onPublishPublicCatalog || isPublishingCatalog) return;
+    setIsPublishingCatalog(true);
+    try {
+      const res = await onPublishPublicCatalog();
+      if (res.error) {
+        flashToast(`Menu updated locally; cloud sync error: ${res.error}`);
+      } else if (res.synced) {
+        flashToast(
+          `Published live menu to Customer Website (${res.inStockCount} in stock, ${res.soldOutCount} sold out).`
+        );
+      } else {
+        flashToast(
+          `Live menu snapshot prepared locally (${res.inStockCount} in stock, ${res.soldOutCount} sold out). Sign in as staff to sync to cloud.`
+        );
+      }
+    } finally {
+      setIsPublishingCatalog(false);
+    }
   };
 
   // ---------------------------------------------------------------------------
@@ -886,6 +948,73 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
               )}
             </div>
 
+            {/* Online Advance Collection (UPI QR + Optional Razorpay Link) */}
+            <div
+              className="p-4 rounded-xl border space-y-3"
+              style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div className="flex items-center gap-2 text-xs font-bold">
+                <CreditCard className="w-4 h-4" style={{ color: 'var(--accent-primary)' }} />
+                Online Advance Payments (Wedding Bhaji &amp; Festive Gift Boxes)
+              </div>
+              <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                Collect 25%–50% advance via instant UPI QR (using your Merchant UPI ID above) and optionally show a Razorpay Payment Link on the Customer Website checkout.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-3">
+                  <label className="block text-[11px] font-semibold mb-1">
+                    Razorpay Payment Link / Page URL (Optional HTTPS)
+                  </label>
+                  <input
+                    type="url"
+                    value={razorpayPaymentLink}
+                    onChange={(e) => setRazorpayPaymentLink(e.target.value)}
+                    placeholder="https://razorpay.me/@nandinidelhisweets"
+                    className="w-full px-3 py-2 rounded-lg border text-xs font-mono-num"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold mb-1">
+                    Default Advance (%)
+                  </label>
+                  <select
+                    value={defaultAdvancePct}
+                    onChange={(e) => setDefaultAdvancePct(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border text-xs font-mono-num"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                  >
+                    <option value="25">25% Advance</option>
+                    <option value="35">35% Advance</option>
+                    <option value="50">50% Advance</option>
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold mb-1">
+                    Recommend Advance Above Order Total (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={100}
+                    value={advanceMinOrderINR}
+                    onChange={(e) => setAdvanceMinOrderINR(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border text-xs font-mono-num"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+
             {/* Invoice Numbering */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
               <div>
@@ -931,7 +1060,7 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
             <div className="flex items-center justify-end gap-3 pt-2">
               <button
                 type="submit"
-                className="px-5 py-2.5 rounded-lg text-xs font-bold text-white flex items-center gap-2 transition-opacity hover:opacity-95"
+                className="px-5 py-2.5 rounded-lg text-xs font-bold text-white flex items-center gap-2 transition-opacity hover:opacity-95 cursor-pointer"
                 style={{ backgroundColor: 'var(--accent-primary)' }}
               >
                 <Save className="w-4 h-4" />
@@ -990,14 +1119,81 @@ export const ShopSettingsView: React.FC<ShopSettingsViewProps> = ({
               </div>
             </div>
 
+            {/* Live Website Menu & Stock Sync Card */}
             <div
-              className="p-3 rounded-lg border text-[11px]"
-              style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+              className="p-4 rounded-xl border space-y-3"
+              style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-strong)' }}
             >
-              <strong className="text-[11px]" style={{ color: 'var(--text-primary)' }}>
-                Auto-Sync Active:
-              </strong>{' '}
-              Updating Shop Profile immediately updates thermal printer headers, Customer Website branding, and sequential POS invoice numbering.
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold">
+                  <Radio className="w-4 h-4 text-emerald-500" />
+                  Live Website Menu &amp; Stock Sync
+                </div>
+                <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold">
+                  NON-PII
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                Publish live rates, pickup branches, advance UPI/Razorpay settings, and real-time &ldquo;Sold Out Today&rdquo; stock badges to public website visitors without signing in.
+              </p>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div
+                  className="p-2 rounded-lg border"
+                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="text-sm font-mono-num font-bold text-emerald-600 dark:text-emerald-400">
+                    {catalogInStockCount}
+                  </div>
+                  <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>In Stock</div>
+                </div>
+                <div
+                  className="p-2 rounded-lg border"
+                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="text-sm font-mono-num font-bold text-amber-600 dark:text-amber-400">
+                    {catalogSoldOutCount}
+                  </div>
+                  <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Sold Out</div>
+                </div>
+                <div
+                  className="p-2 rounded-lg border"
+                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <div className="text-sm font-mono-num font-bold">
+                    {catalogPreview.branches.length}
+                  </div>
+                  <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Branches</div>
+                </div>
+              </div>
+              {state.catalogPublishedAt && (
+                <div className="text-[10px] font-mono-num" style={{ color: 'var(--text-muted)' }}>
+                  Last synced: {new Date(state.catalogPublishedAt).toLocaleString()}
+                </div>
+              )}
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  data-testid="publish-catalog-btn"
+                  disabled={!onPublishPublicCatalog || isPublishingCatalog}
+                  onClick={handlePublishLiveCatalog}
+                  className="w-full py-2.5 px-3 rounded-lg text-xs font-bold text-white flex items-center justify-center gap-2 transition-opacity hover:opacity-95 disabled:opacity-60 cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent-primary)' }}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isPublishingCatalog ? 'animate-spin' : ''}`} />
+                  {isPublishingCatalog ? 'Publishing Live Snapshot…' : 'Publish Live Menu & Stock to Website'}
+                </button>
+                {onOpenStorefront && (
+                  <button
+                    type="button"
+                    onClick={onOpenStorefront}
+                    className="w-full py-2 px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    <Globe className="w-3.5 h-3.5" style={{ color: 'var(--accent-primary)' }} />
+                    Preview Customer Website
+                  </button>
+                )}
+              </div>
             </div>
           </aside>
         </div>

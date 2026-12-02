@@ -665,9 +665,18 @@ export function sanitizeStorefrontOrderPayload(
     deliveryDate: clampString(order.deliveryDate, 16, shiftIsoDate(today, 1)),
     branchId: order.branchId,
     itemsSummary: clampString(order.itemsSummary, 400, 'Mithai Order'),
-    estimatedTotalINR: clampNumber(order.estimatedTotalINR, 0),
+    estimatedTotalINR: clampNumber(order.estimatedTotalINR, 0, 10000000),
     giftBoxType: order.giftBoxType ? clampString(order.giftBoxType, 64) : undefined,
     guestCount: order.guestCount !== undefined ? clampNumber(order.guestCount, 1, 20000) : undefined,
+    advancePercent:
+      order.advancePercent !== undefined ? clampNumber(order.advancePercent, 0, 100) : undefined,
+    advanceAmountINR:
+      order.advanceAmountINR !== undefined
+        ? clampNumber(order.advanceAmountINR, 0, 10000000)
+        : undefined,
+    paymentMode: order.paymentMode,
+    paymentStatus: order.paymentStatus,
+    paymentUtr: order.paymentUtr ? clampString(order.paymentUtr, 64) : undefined,
     status: order.status,
     note: order.note ? clampString(order.note, 320) : undefined,
     ...(meta ?? {}),

@@ -283,6 +283,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'shopId', 'firmName', 'shopGstin', 'fssaiNo', 'upiVpa',
+          'razorpayPaymentLink', 'advanceMinOrderINR', 'defaultAdvancePct', 'catalogPublishedAt',
           'shopPhone', 'shopAddress', 'invoicePrefix', 'nextInvoiceNumber', 'isLiveMode',
           'taxScheme', 'compositionTaxRatePct',
           'todayDate', 'ownerUid', 'authorizedUids', 'seeded', 'createdAt', 'updatedAt'
@@ -292,6 +293,12 @@ service cloud.firestore {
         && isValidOptStr(data, 'shopGstin', 24)
         && isValidOptStr(data, 'fssaiNo', 24)
         && isValidOptStr(data, 'upiVpa', 100)
+        && isValidOptStr(data, 'razorpayPaymentLink', 240)
+        && isValidOptNum(data, 'advanceMinOrderINR')
+        && (!('advanceMinOrderINR' in data) || (data.advanceMinOrderINR >= 0 && data.advanceMinOrderINR <= 1000000))
+        && isValidOptNum(data, 'defaultAdvancePct')
+        && (!('defaultAdvancePct' in data) || (data.defaultAdvancePct >= 10 && data.defaultAdvancePct <= 100))
+        && isValidOptStr(data, 'catalogPublishedAt', 40)
         && isValidOptStr(data, 'shopPhone', 32)
         && isValidOptStr(data, 'shopAddress', 240)
         && isValidOptStr(data, 'invoicePrefix', 16)
@@ -867,6 +874,45 @@ service cloud.firestore {
         && hasValidBaseMeta(data);
     }
 
+    function isValidPublicStorefrontConfig(data) {
+      return data.keys().hasAll(['shopId', 'ownerUid', 'authorizedUids', 'updatedAt'])
+        && data.keys().hasOnly(['shopId', 'ownerUid', 'authorizedUids', 'updatedAt'])
+        && isValidId(data.shopId)
+        && isValidId(data.ownerUid)
+        && isValidAuthList(data.authorizedUids)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicCatalogSnapshot(data) {
+      return data.keys().hasAll([
+          'shopId', 'firmName', 'shopAddress', 'shopPhone', 'shopGstin', 'upiVpa',
+          'advanceMinOrderINR', 'defaultAdvancePct', 'taxScheme', 'compositionTaxRatePct',
+          'todayDate', 'publishedAt', 'branches', 'products', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'shopId', 'firmName', 'shopAddress', 'shopPhone', 'shopGstin', 'upiVpa',
+          'razorpayPaymentLink', 'advanceMinOrderINR', 'defaultAdvancePct',
+          'taxScheme', 'compositionTaxRatePct', 'todayDate', 'publishedAt',
+          'branches', 'products', 'updatedAt'
+        ])
+        && isValidId(data.shopId)
+        && isValidStr(data.firmName, 1, 120)
+        && isValidStr(data.shopAddress, 0, 240)
+        && isValidStr(data.shopPhone, 0, 32)
+        && isValidStr(data.shopGstin, 0, 24)
+        && isValidStr(data.upiVpa, 0, 100)
+        && isValidOptStr(data, 'razorpayPaymentLink', 240)
+        && data.advanceMinOrderINR is number && data.advanceMinOrderINR >= 0 && data.advanceMinOrderINR <= 1000000
+        && data.defaultAdvancePct is number && data.defaultAdvancePct >= 10 && data.defaultAdvancePct <= 100
+        && data.taxScheme in ['REGULAR_5_PCT', 'COMPOSITION_SCHEME']
+        && data.compositionTaxRatePct is number && data.compositionTaxRatePct >= 0 && data.compositionTaxRatePct <= 10
+        && isValidStr(data.todayDate, 8, 16)
+        && isValidStr(data.publishedAt, 8, 40)
+        && data.branches is list && data.branches.size() <= 20
+        && data.products is list && data.products.size() <= 80
+        && data.updatedAt is timestamp;
+    }
+
     function isValidStorefrontOrder(data) {
       return data.keys().hasAll([
           'id', 'orderCode', 'createdAtLabel', 'type', 'customerName', 'customerPhone',
@@ -877,7 +923,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'orderCode', 'createdAtLabel', 'type', 'customerName', 'customerPhone',
           'branchId', 'deliveryDate', 'itemsSummary', 'estimatedTotalINR',
-          'giftBoxType', 'guestCount', 'note',
+          'giftBoxType', 'guestCount', 'advancePercent', 'advanceAmountINR',
+          'paymentMode', 'paymentStatus', 'paymentUtr', 'note',
           'status', 'ownerUid', 'authorizedUids', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -889,9 +936,19 @@ service cloud.firestore {
         && isValidBranchId(data.branchId)
         && isValidStr(data.deliveryDate, 8, 16)
         && isValidStr(data.itemsSummary, 1, 400)
-        && data.estimatedTotalINR is number && data.estimatedTotalINR >= 0
+        && data.estimatedTotalINR is number
+        && data.estimatedTotalINR >= 0
+        && data.estimatedTotalINR <= 10000000
         && isValidOptStr(data, 'giftBoxType', 64)
         && isValidOptNum(data, 'guestCount')
+        && (!('guestCount' in data) || (data.guestCount >= 1 && data.guestCount <= 20000))
+        && isValidOptNum(data, 'advancePercent')
+        && (!('advancePercent' in data) || (data.advancePercent >= 0 && data.advancePercent <= 100))
+        && isValidOptNum(data, 'advanceAmountINR')
+        && (!('advanceAmountINR' in data) || (data.advanceAmountINR >= 0 && data.advanceAmountINR <= 10000000))
+        && (!('paymentMode' in data) || data.paymentMode in ['PAY_ON_PICKUP', 'UPI_ADVANCE', 'RAZORPAY_ADVANCE'])
+        && (!('paymentStatus' in data) || data.paymentStatus in ['UNPAID', 'ADVANCE_SUBMITTED', 'ADVANCE_VERIFIED', 'PAID'])
+        && isValidOptStr(data, 'paymentUtr', 64)
         && isValidOptStr(data, 'note', 320)
         && data.status in ['NEW', 'CONFIRMED', 'DISPATCHED', 'PREPARING', 'COMPLETED']
         && hasValidBaseMeta(data);
@@ -981,18 +1038,62 @@ service cloud.firestore {
           (
             isShopOwner(shopId)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'firmName', 'shopGstin', 'fssaiNo', 'upiVpa', 'shopPhone', 'shopAddress',
-              'invoicePrefix', 'nextInvoiceNumber', 'isLiveMode',
+              'firmName', 'shopGstin', 'fssaiNo', 'upiVpa',
+              'razorpayPaymentLink', 'advanceMinOrderINR', 'defaultAdvancePct', 'catalogPublishedAt',
+              'shopPhone', 'shopAddress', 'invoicePrefix', 'nextInvoiceNumber', 'isLiveMode',
               'taxScheme', 'compositionTaxRatePct',
               'todayDate', 'authorizedUids', 'seeded', 'updatedAt'
             ])
           )
           || (
             isShopCashier(shopId)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['nextInvoiceNumber', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['nextInvoiceNumber', 'catalogPublishedAt', 'updatedAt'])
           )
         );
       allow delete: if false;
+
+      // Non-PII public routing doc ('storefront') & published live menu/stock snapshot ('catalog')
+      match /public/{docId} {
+        allow get: if isValidId(shopId) && docId in ['storefront', 'catalog'];
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(shopId)
+          && shopExists(shopId)
+          && incoming().shopId == shopId
+          && incoming().updatedAt == request.time
+          && (
+            (
+              docId == 'storefront'
+              && isValidPublicStorefrontConfig(incoming())
+              && isShopOwner(shopId)
+            )
+            || (
+              docId == 'catalog'
+              && isValidPublicCatalogSnapshot(incoming())
+              && isShopActiveStaff(shopId)
+            )
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(shopId)
+          && shopExists(shopId)
+          && incoming().shopId == existing().shopId
+          && incoming().updatedAt == request.time
+          && (
+            (
+              docId == 'storefront'
+              && isValidPublicStorefrontConfig(incoming())
+              && incoming().ownerUid == existing().ownerUid
+              && isShopOwner(shopId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'updatedAt'])
+            )
+            || (
+              docId == 'catalog'
+              && isValidPublicCatalogSnapshot(incoming())
+              && isShopActiveStaff(shopId)
+            )
+          );
+        allow delete: if false;
+      }
 
       match /members/{uid} {
         allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(uid) && shopExists(shopId) && (request.auth.uid == uid || isShopOwner(shopId));
@@ -1304,19 +1405,36 @@ service cloud.firestore {
         allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(payoutId) && shopExists(shopId) && isShopOwner(shopId);
       }
 
-      // Customer Storefront Orders & Wedding Enquiries
+      // Customer Storefront Orders & Wedding Enquiries (public write-only intake + verified staff management)
       match /storefrontOrders/{orderId} {
         allow get: if isVerifiedUser() && isValidId(shopId) && isValidId(orderId) && shopExists(shopId) && isShopActiveStaff(shopId);
         allow list: if canListShopDoc(shopId);
-        allow create: if isVerifiedUser()
-          && isValidId(shopId)
+        allow create: if isValidId(shopId)
           && isValidId(orderId)
           && isValidStorefrontOrder(incoming())
           && incoming().id == orderId
           && incoming().status == 'NEW'
           && hasValidCreateTimestamps()
-          && shopExists(shopId)
-          && isShopActiveStaff(shopId);
+          && (
+            (
+              isVerifiedUser()
+              && shopExists(shopId)
+              && isShopActiveStaff(shopId)
+            )
+            || (
+              shopExists(shopId)
+              && (!('paymentStatus' in incoming()) || incoming().paymentStatus in ['UNPAID', 'ADVANCE_SUBMITTED'])
+              && incoming().ownerUid == shopDoc(shopId).data.ownerUid
+              && incoming().authorizedUids == shopDoc(shopId).data.authorizedUids
+            )
+            || (
+              (shopExists(shopId) || shopId == 'nandini-delhi-sweets')
+              && (!('paymentStatus' in incoming()) || incoming().paymentStatus in ['UNPAID', 'ADVANCE_SUBMITTED'])
+              && incoming().ownerUid == 'PUBLIC_STOREFRONT'
+              && incoming().authorizedUids.size() == 1
+              && incoming().authorizedUids[0] == 'PUBLIC_STOREFRONT'
+            )
+          );
         allow update: if isVerifiedUser()
           && isValidId(shopId)
           && isValidId(orderId)
@@ -1324,8 +1442,17 @@ service cloud.firestore {
           && incoming().id == existing().id
           && hasValidUpdateTimestamps()
           && shopExists(shopId)
-          && isShopCashier(shopId)
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'updatedAt']);
+          && (
+            (
+              isShopOwner(shopId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'paymentUtr', 'note', 'authorizedUids', 'updatedAt'])
+            )
+            || (
+              isShopCashier(shopId)
+              && existing().status != 'COMPLETED'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'paymentUtr', 'note', 'updatedAt'])
+            )
+          );
         allow delete: if isVerifiedUser() && isValidId(shopId) && isValidId(orderId) && shopExists(shopId) && isShopOwner(shopId);
       }
     }

@@ -42,6 +42,7 @@ import type {
   SalesChannel,
   SalesInvoice,
   StorefrontOrder,
+  StorefrontPaymentStatus,
   TaxScheme,
 } from '../engine/types';
 import {
@@ -84,6 +85,11 @@ interface SalesPosViewProps {
   onUpdateBulkOrderStatus: (orderId: string, status: BulkOrder['status']) => void;
   onSetTaxScheme: (scheme: TaxScheme, compositionRatePct?: number) => void;
   onUpdateStorefrontOrderStatus: (orderId: string, status: StorefrontOrder['status']) => void;
+  onUpdateStorefrontOrderPaymentStatus?: (
+    orderId: string,
+    paymentStatus: StorefrontPaymentStatus,
+    paymentUtr?: string
+  ) => void;
   printer: ThermalPrinterController;
   onOpenThermalPreview: (req: ThermalPrintRequest) => void;
 }
@@ -108,6 +114,7 @@ export function SalesPosView({
   onUpdateBulkOrderStatus,
   onSetTaxScheme,
   onUpdateStorefrontOrderStatus,
+  onUpdateStorefrontOrderPaymentStatus,
   printer,
   onOpenThermalPreview,
 }: SalesPosViewProps) {
@@ -1939,12 +1946,15 @@ export function SalesPosView({
                   <th className="py-3 px-3 font-semibold">Customer</th>
                   <th className="py-3 px-3 font-semibold">Items / Enquiry Details</th>
                   <th className="py-3 px-3 font-semibold">Pickup Date &amp; Branch</th>
-                  <th className="py-3 px-3 font-semibold text-right">Est. Value</th>
+                  <th className="py-3 px-3 font-semibold text-right">Value &amp; Advance</th>
                   <th className="py-3 px-4 font-semibold text-right">Status Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                {state.storefrontOrders.map((ord) => (
+                {state.storefrontOrders.map((ord) => {
+                  const hasAdvance = (ord.advanceAmountINR ?? 0) > 0;
+                  const payStatus = ord.paymentStatus ?? 'UNPAID';
+                  return (
                   <tr key={ord.id}>
                     <td className="py-3 px-4 whitespace-nowrap">
                       <div className="font-mono-num font-bold">{ord.orderCode}</div>
@@ -1977,11 +1987,59 @@ export function SalesPosView({
                         {state.branches.find((b) => b.id === ord.branchId)?.code ?? ord.branchId}
                       </div>
                     </td>
-                    <td className="py-3 px-3 text-right font-mono-num font-bold whitespace-nowrap">
-                      {formatINR(ord.estimatedTotalINR)}
+                    <td className="py-3 px-3 text-right whitespace-nowrap">
+                      <div className="font-mono-num font-bold">{formatINR(ord.estimatedTotalINR)}</div>
+                      {hasAdvance ? (
+                        <div className="mt-1 space-y-0.5">
+                          <div className="text-[11px] font-mono-num font-semibold" style={{ color: 'var(--accent-primary)' }}>
+                            Adv: {formatINR(ord.advanceAmountINR ?? 0)}
+                            {ord.advancePercent ? ` (${ord.advancePercent}%)` : ''}
+                          </div>
+                          <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                            {ord.paymentMode === 'RAZORPAY_ADVANCE'
+                              ? 'Razorpay Link'
+                              : ord.paymentMode === 'UPI_ADVANCE'
+                                ? 'UPI QR'
+                                : 'Pay on Pickup'}
+                            {ord.paymentUtr ? ` · UTR ${ord.paymentUtr}` : ''}
+                          </div>
+                          <div>
+                            <span
+                              className={`inline-block text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                payStatus === 'ADVANCE_VERIFIED' || payStatus === 'PAID'
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : payStatus === 'ADVANCE_SUBMITTED'
+                                    ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                    : 'bg-zinc-500/15 text-zinc-600 dark:text-zinc-300'
+                              }`}
+                            >
+                              {payStatus.replace('_', ' ')}
+                            </span>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="text-[10px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          Pay on Pickup
+                        </div>
+                      )}
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
+                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        {onUpdateStorefrontOrderPaymentStatus &&
+                          hasAdvance &&
+                          payStatus === 'ADVANCE_SUBMITTED' && (
+                            <button
+                              type="button"
+                              data-testid={`verify-advance-${ord.id}`}
+                              onClick={() =>
+                                onUpdateStorefrontOrderPaymentStatus(ord.id, 'ADVANCE_VERIFIED')
+                              }
+                              className="px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-700 text-white inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>Verify Advance</span>
+                            </button>
+                          )}
                         <a
                           href={buildWhatsAppUrl(
                             ord.customerPhone,
@@ -2037,7 +2095,8 @@ export function SalesPosView({
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

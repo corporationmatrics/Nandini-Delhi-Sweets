@@ -11,6 +11,7 @@ import {
 } from '../engine/firestoreValidation';
 import { addDays, analyzeBatchVariance, calculateStandardRecipeCost } from '../engine/ledger';
 import { bumpRecipeVersion } from '../engine/productionControl';
+import { buildPublicCatalogSnapshot, isValidRazorpayUrl } from '../engine/publicCatalog';
 import { buildInitialBusinessState } from '../engine/seedData';
 import { calculateInvoiceTax, generateBranchIdFromName } from '../engine/shopOperations';
 import {
@@ -46,6 +47,8 @@ import type {
   StaffInviteRecord,
   StockLedgerEntry,
   StorefrontOrder,
+  StorefrontPaymentMode,
+  StorefrontPaymentStatus,
   Supplier,
   TaxScheme,
   ThemeMode,
@@ -1425,7 +1428,7 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
    * 15. Public Customer Website Orders, Gift Box Hampers & Wedding Enquiries
    */
   const submitStorefrontOrder = useCallback(
-    (params: {
+    async (params: {
       type: StorefrontOrder['type'];
       customerName: string;
       customerPhone: string;
@@ -1436,7 +1439,12 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
       giftBoxType?: string;
       guestCount?: number;
       note?: string;
-    }): StorefrontOrder => {
+      advancePercent?: number;
+      advanceAmountINR?: number;
+      paymentMode?: StorefrontPaymentMode;
+      paymentStatus?: StorefrontPaymentStatus;
+      paymentUtr?: string;
+    }): Promise<{ order: StorefrontOrder; synced: boolean; error?: string }> => {
       const liveToday = getTodayIsoDate();
       const prefix =
         params.type === 'WEDDING_ENQUIRY'
@@ -1458,6 +1466,17 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
         estimatedTotalINR: Math.max(0, Math.round(params.estimatedTotalINR)),
         giftBoxType: params.giftBoxType,
         guestCount: params.guestCount,
+        advancePercent:
+          params.advancePercent !== undefined
+            ? Math.max(0, Math.min(100, Math.round(params.advancePercent)))
+            : undefined,
+        advanceAmountINR:
+          params.advanceAmountINR !== undefined
+            ? Math.max(0, Math.round(params.advanceAmountINR))
+            : undefined,
+        paymentMode: params.paymentMode ?? 'PAY_ON_PICKUP',
+        paymentStatus: params.paymentStatus ?? 'UNPAID',
+        paymentUtr: params.paymentUtr?.trim() || undefined,
         status: 'NEW',
         note: params.note?.trim() || undefined,
       };
@@ -1467,11 +1486,17 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
         storefrontOrders: [order, ...cur.storefrontOrders],
       }));
 
-      // Attempt Firestore write (allowed for public storefront create & signed-in staff)
-      runCloudWrite((repo) => repo.cloudSubmitStorefrontOrder(order, cloudCtxRef.current));
-      return order;
+      try {
+        const repo = await loadFirestoreRepo();
+        await repo.cloudSubmitStorefrontOrder(order, cloudCtxRef.current);
+        return { order, synced: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to reach shop server.';
+        onSyncErrorRef.current?.(msg);
+        return { order, synced: false, error: msg };
+      }
     },
-    [runCloudWrite]
+    []
   );
 
   const updateStorefrontOrderStatus = useCallback(
@@ -1489,17 +1514,83 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
     [runCloudWrite]
   );
 
+  const updateStorefrontOrderPaymentStatus = useCallback(
+    (orderId: string, paymentStatus: StorefrontPaymentStatus, paymentUtr?: string) => {
+      setState((cur) => ({
+        ...cur,
+        storefrontOrders: cur.storefrontOrders.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                paymentStatus,
+                ...(paymentUtr !== undefined ? { paymentUtr: paymentUtr.trim() || undefined } : {}),
+              }
+            : o
+        ),
+      }));
+      if (cloudCtxRef.current) {
+        runCloudWrite((repo) =>
+          repo.cloudUpdateStorefrontOrderPaymentStatus(orderId, paymentStatus, paymentUtr)
+        );
+      }
+    },
+    [runCloudWrite]
+  );
+
+  const publishPublicCatalog = useCallback(async (): Promise<{
+    publishedAt: string;
+    synced: boolean;
+    inStockCount: number;
+    soldOutCount: number;
+    error?: string;
+  }> => {
+    const publishedAt = new Date().toISOString();
+    const snapshot = buildPublicCatalogSnapshot(stateRef.current, publishedAt);
+    const inStockCount = snapshot.products.filter((p) => p.inStock).length;
+    const soldOutCount = snapshot.products.length - inStockCount;
+
+    setState((cur) => ({
+      ...cur,
+      catalogPublishedAt: publishedAt,
+    }));
+
+    if (!cloudCtxRef.current) {
+      return { publishedAt, synced: false, inStockCount, soldOutCount };
+    }
+
+    try {
+      const repo = await loadFirestoreRepo();
+      await repo.cloudPublishPublicCatalog(snapshot);
+      return { publishedAt, synced: true, inStockCount, soldOutCount };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to publish live menu snapshot.';
+      onSyncErrorRef.current?.(msg);
+      return { publishedAt, synced: false, inStockCount, soldOutCount, error: msg };
+    }
+  }, []);
+
   /**
    * 16. Real-Shop Go-Live Setup: Shop Profile, Master Data CRUD, Opening Stock & Clear Sample Data
    */
   const updateShopProfile = useCallback(
     (patch: ShopProfileUpdatePayload) => {
+      const cleanRazorpay = (patch.razorpayPaymentLink ?? '').trim();
       const normalized: ShopProfileUpdatePayload = {
         ...patch,
         firmName: patch.firmName.trim() || 'My Sweet Shop',
         shopGstin: patch.shopGstin.trim().toUpperCase(),
         fssaiNo: patch.fssaiNo.trim().replace(/[\s-]+/g, ''),
         upiVpa: patch.upiVpa.trim().toLowerCase(),
+        razorpayPaymentLink:
+          cleanRazorpay && isValidRazorpayUrl(cleanRazorpay) ? cleanRazorpay : '',
+        advanceMinOrderINR: Math.max(
+          0,
+          Math.min(1000000, Math.round(Number(patch.advanceMinOrderINR ?? 1500) || 0))
+        ),
+        defaultAdvancePct: Math.max(
+          10,
+          Math.min(100, Math.round(Number(patch.defaultAdvancePct ?? 25) || 25))
+        ),
         shopPhone: patch.shopPhone.trim(),
         shopAddress: patch.shopAddress.trim(),
         invoicePrefix: sanitizeInvoicePrefix(patch.invoicePrefix),
@@ -1934,6 +2025,8 @@ export function useBusinessStore(cloudOptions?: CloudSyncOptions) {
     recordGwalaPayout,
     submitStorefrontOrder,
     updateStorefrontOrderStatus,
+    updateStorefrontOrderPaymentStatus,
+    publishPublicCatalog,
     updateShopProfile,
     updateBranch,
     deleteBranch,

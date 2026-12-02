@@ -463,6 +463,13 @@ export interface GwalaPayoutEntry {
   actor: string;
 }
 
+export type StorefrontPaymentMode = 'PAY_ON_PICKUP' | 'UPI_ADVANCE' | 'RAZORPAY_ADVANCE';
+export type StorefrontPaymentStatus =
+  | 'UNPAID'
+  | 'ADVANCE_SUBMITTED'
+  | 'ADVANCE_VERIFIED'
+  | 'PAID';
+
 export interface StorefrontOrder {
   id: string;
   orderCode: string;
@@ -476,6 +483,11 @@ export interface StorefrontOrder {
   estimatedTotalINR: number;
   giftBoxType?: string;
   guestCount?: number;
+  advancePercent?: number;
+  advanceAmountINR?: number;
+  paymentMode?: StorefrontPaymentMode;
+  paymentStatus?: StorefrontPaymentStatus;
+  paymentUtr?: string;
   status: 'NEW' | 'CONFIRMED' | 'DISPATCHED' | 'COMPLETED';
   note?: string;
 }
@@ -546,6 +558,10 @@ export interface BusinessState {
   shopGstin?: string;
   fssaiNo?: string;
   upiVpa?: string;
+  razorpayPaymentLink?: string;
+  advanceMinOrderINR?: number;
+  defaultAdvancePct?: number;
+  catalogPublishedAt?: string;
   shopPhone?: string;
   shopAddress?: string;
   invoicePrefix?: string;

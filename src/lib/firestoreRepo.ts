@@ -48,6 +48,8 @@ import {
   type StaffMember,
   type StaffRole,
 } from '../engine/firestoreValidation';
+import type { PublicCatalogSnapshot } from '../engine/publicCatalog';
+import { isValidRazorpayUrl } from '../engine/publicCatalog';
 import { buildInitialBusinessState, INITIAL_BUSINESS_STATE } from '../engine/seedData';
 import type { GoLiveClearOptions } from '../engine/shopSetup';
 import type {
@@ -70,6 +72,7 @@ import type {
   StaffInviteRecord,
   StockLedgerEntry,
   StorefrontOrder,
+  StorefrontPaymentStatus,
   Supplier,
   TaxScheme,
   UdhaarTransaction,
@@ -103,6 +106,34 @@ function shopCollection(sub: string) {
 
 function shopDoc(sub: string, id: string) {
   return doc(db, 'shops', SHOP_ID, sub, sanitizeId(id, 80));
+}
+
+function publicStorefrontDocRef() {
+  return doc(db, 'shops', SHOP_ID, 'public', 'storefront');
+}
+
+function publicCatalogDocRef() {
+  return doc(db, 'shops', SHOP_ID, 'public', 'catalog');
+}
+
+const PUBLIC_STOREFRONT_INBOX = 'PUBLIC_STOREFRONT';
+
+async function syncPublicStorefrontConfig(
+  ownerUid: string,
+  authorizedUids: string[]
+): Promise<void> {
+  const safeOwner = sanitizeId(ownerUid, 128);
+  const normalized = normalizeAuthorizedUids(authorizedUids, safeOwner);
+  try {
+    await setDoc(publicStorefrontDocRef(), {
+      shopId: SHOP_ID,
+      ownerUid: safeOwner,
+      authorizedUids: normalized,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal if caller is non-owner staff; owners automatically keep public routing fresh
+  }
 }
 
 export function isBootstrappedOwnerUser(user: User | null): boolean {
@@ -310,9 +341,11 @@ export async function ensureShopSeeded(
 ): Promise<ShopAuthContext> {
   const existingMeta = await getShopWorkspaceMeta();
   if (existingMeta.exists && existingMeta.ownerUid) {
+    const normalizedUids = normalizeAuthorizedUids(existingMeta.authorizedUids, existingMeta.ownerUid);
+    await syncPublicStorefrontConfig(existingMeta.ownerUid, normalizedUids);
     return {
       ownerUid: existingMeta.ownerUid,
-      authorizedUids: normalizeAuthorizedUids(existingMeta.authorizedUids, existingMeta.ownerUid),
+      authorizedUids: normalizedUids,
       actorUid: ownerUid,
     };
   }
@@ -348,6 +381,7 @@ export async function ensureShopSeeded(
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `shops/${SHOP_ID}`);
   }
+  await syncPublicStorefrontConfig(safeOwnerUid, [safeOwnerUid]);
 
   const ops: Array<{ path: string; ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
   const meta = () => makeCreateMeta(ctx);
@@ -480,6 +514,18 @@ export function subscribeToShopState(
         }
         if (typeof d.upiVpa === 'string') {
           updates.upiVpa = d.upiVpa;
+        }
+        if (typeof d.razorpayPaymentLink === 'string') {
+          updates.razorpayPaymentLink = d.razorpayPaymentLink;
+        }
+        if (typeof d.advanceMinOrderINR === 'number' && Number.isFinite(d.advanceMinOrderINR)) {
+          updates.advanceMinOrderINR = d.advanceMinOrderINR;
+        }
+        if (typeof d.defaultAdvancePct === 'number' && Number.isFinite(d.defaultAdvancePct)) {
+          updates.defaultAdvancePct = d.defaultAdvancePct;
+        }
+        if (typeof d.catalogPublishedAt === 'string') {
+          updates.catalogPublishedAt = d.catalogPublishedAt;
         }
         if (typeof d.shopPhone === 'string') {
           updates.shopPhone = d.shopPhone;
@@ -971,13 +1017,39 @@ export async function cloudSubmitStorefrontOrder(
 ): Promise<void> {
   const path = `shops/${SHOP_ID}/storefrontOrders/${order.id}`;
   try {
-    const payload = ctx
-      ? sanitizeStorefrontOrderPayload(order, makeCreateMeta(ctx))
-      : {
-          ...sanitizeStorefrontOrderPayload(order),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        };
+    let payload: Record<string, unknown>;
+    if (ctx) {
+      payload = sanitizeStorefrontOrderPayload(order, makeCreateMeta(ctx));
+    } else {
+      let ownerUid = PUBLIC_STOREFRONT_INBOX;
+      let authorizedUids: string[] = [PUBLIC_STOREFRONT_INBOX];
+      try {
+        const pubSnap = await getDoc(publicStorefrontDocRef());
+        if (pubSnap.exists()) {
+          const pubData = pubSnap.data();
+          if (
+            typeof pubData.ownerUid === 'string' &&
+            pubData.ownerUid.trim().length > 0 &&
+            Array.isArray(pubData.authorizedUids) &&
+            pubData.authorizedUids.length > 0
+          ) {
+            ownerUid = sanitizeId(pubData.ownerUid, 128);
+            authorizedUids = normalizeAuthorizedUids(
+              pubData.authorizedUids.filter((u): u is string => typeof u === 'string'),
+              ownerUid
+            );
+          }
+        }
+      } catch {
+        // Fall back to verified PUBLIC_STOREFRONT inbox when public routing doc is not yet initialized
+      }
+      payload = sanitizeStorefrontOrderPayload(order, {
+        ownerUid,
+        authorizedUids,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
     await setDoc(shopDoc('storefrontOrders', order.id), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
@@ -997,6 +1069,108 @@ export async function cloudUpdateStorefrontOrderStatus(
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
+}
+
+export async function cloudUpdateStorefrontOrderPaymentStatus(
+  orderId: string,
+  paymentStatus: StorefrontPaymentStatus,
+  paymentUtr?: string
+): Promise<void> {
+  const path = `shops/${SHOP_ID}/storefrontOrders/${orderId}`;
+  try {
+    await updateDoc(
+      shopDoc('storefrontOrders', orderId),
+      stripUndefined({
+        paymentStatus,
+        paymentUtr: paymentUtr !== undefined ? clampString(paymentUtr, 64) : undefined,
+        updatedAt: serverTimestamp(),
+      })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function cloudPublishPublicCatalog(
+  snapshot: PublicCatalogSnapshot
+): Promise<void> {
+  const path = `shops/${SHOP_ID}/public/catalog`;
+  const cleanLink = (snapshot.razorpayPaymentLink ?? '').trim();
+  const payload = stripUndefined({
+    shopId: SHOP_ID,
+    firmName: clampString(snapshot.firmName, 120, 'Nandini Delhi Sweets'),
+    shopAddress: clampString(snapshot.shopAddress, 240),
+    shopPhone: clampString(snapshot.shopPhone, 32),
+    shopGstin: clampString(snapshot.shopGstin, 24),
+    upiVpa: clampString(snapshot.upiVpa, 100),
+    razorpayPaymentLink:
+      cleanLink && isValidRazorpayUrl(cleanLink) ? clampString(cleanLink, 240) : undefined,
+    advanceMinOrderINR: Math.max(0, Math.min(1000000, Math.round(snapshot.advanceMinOrderINR || 0))),
+    defaultAdvancePct: Math.max(10, Math.min(100, Math.round(snapshot.defaultAdvancePct || 25))),
+    taxScheme: snapshot.taxScheme,
+    compositionTaxRatePct: Math.max(0, Math.min(10, Number(snapshot.compositionTaxRatePct) || 0)),
+    todayDate: clampString(snapshot.todayDate, 16, getTodayIsoDate()),
+    publishedAt: clampString(snapshot.publishedAt, 40, new Date().toISOString()),
+    branches: snapshot.branches.slice(0, 20),
+    products: snapshot.products.slice(0, 80),
+    updatedAt: serverTimestamp(),
+  });
+  try {
+    await setDoc(publicCatalogDocRef(), payload);
+    await updateDoc(doc(db, 'shops', SHOP_ID), {
+      catalogPublishedAt: payload.publishedAt,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {
+      // Non-fatal if caller is non-owner staff whose shop root update is restricted
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeToPublicCatalog(
+  onUpdate: (snapshot: PublicCatalogSnapshot | null) => void
+): Unsubscribe {
+  return onSnapshot(
+    publicCatalogDocRef(),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      const d = snap.data();
+      if (!Array.isArray(d.products) || !Array.isArray(d.branches)) {
+        onUpdate(null);
+        return;
+      }
+      onUpdate({
+        shopId: typeof d.shopId === 'string' ? d.shopId : SHOP_ID,
+        firmName: typeof d.firmName === 'string' ? d.firmName : 'Nandini Delhi Sweets',
+        shopAddress: typeof d.shopAddress === 'string' ? d.shopAddress : '',
+        shopPhone: typeof d.shopPhone === 'string' ? d.shopPhone : '',
+        shopGstin: typeof d.shopGstin === 'string' ? d.shopGstin : '',
+        upiVpa: typeof d.upiVpa === 'string' ? d.upiVpa : '',
+        razorpayPaymentLink:
+          typeof d.razorpayPaymentLink === 'string' ? d.razorpayPaymentLink : undefined,
+        advanceMinOrderINR:
+          typeof d.advanceMinOrderINR === 'number' ? d.advanceMinOrderINR : 1500,
+        defaultAdvancePct:
+          typeof d.defaultAdvancePct === 'number' ? d.defaultAdvancePct : 25,
+        taxScheme:
+          d.taxScheme === 'COMPOSITION_SCHEME' ? 'COMPOSITION_SCHEME' : 'REGULAR_5_PCT',
+        compositionTaxRatePct:
+          typeof d.compositionTaxRatePct === 'number' ? d.compositionTaxRatePct : 1,
+        todayDate: typeof d.todayDate === 'string' ? d.todayDate : getTodayIsoDate(),
+        publishedAt: typeof d.publishedAt === 'string' ? d.publishedAt : '',
+        branches: d.branches as PublicCatalogSnapshot['branches'],
+        products: d.products as PublicCatalogSnapshot['products'],
+      });
+    },
+    () => {
+      // Unauthenticated fallback: keep bundled/local catalog cleanly when offline or not yet published
+      onUpdate(null);
+    }
+  );
 }
 
 export async function cloudResetShopToSeed(ownerUid: string): Promise<void> {
@@ -1093,6 +1267,9 @@ export interface ShopProfileUpdatePayload {
   shopGstin: string;
   fssaiNo: string;
   upiVpa: string;
+  razorpayPaymentLink?: string;
+  advanceMinOrderINR?: number;
+  defaultAdvancePct?: number;
   shopPhone: string;
   shopAddress: string;
   taxScheme: TaxScheme;
@@ -1102,22 +1279,36 @@ export interface ShopProfileUpdatePayload {
 }
 
 export async function cloudUpdateShopProfile(patch: ShopProfileUpdatePayload): Promise<void> {
+  const cleanLink = (patch.razorpayPaymentLink ?? '').trim();
   try {
-    await updateDoc(doc(db, 'shops', SHOP_ID), {
-      firmName: clampString(patch.firmName, 120, 'Sweet Shop'),
-      shopGstin: clampString(patch.shopGstin, 24),
-      fssaiNo: clampString(patch.fssaiNo, 24),
-      upiVpa: clampString(patch.upiVpa, 100),
-      shopPhone: clampString(patch.shopPhone, 32),
-      shopAddress: clampString(patch.shopAddress, 240),
-      taxScheme: patch.taxScheme,
-      compositionTaxRatePct: Number.isFinite(patch.compositionTaxRatePct)
-        ? Math.max(0, Math.min(10, patch.compositionTaxRatePct))
-        : 1,
-      invoicePrefix: clampString(patch.invoicePrefix, 16, 'INV'),
-      nextInvoiceNumber: Math.max(1, Math.floor(patch.nextInvoiceNumber || 1)),
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(
+      doc(db, 'shops', SHOP_ID),
+      stripUndefined({
+        firmName: clampString(patch.firmName, 120, 'Sweet Shop'),
+        shopGstin: clampString(patch.shopGstin, 24),
+        fssaiNo: clampString(patch.fssaiNo, 24),
+        upiVpa: clampString(patch.upiVpa, 100),
+        razorpayPaymentLink:
+          cleanLink && isValidRazorpayUrl(cleanLink) ? clampString(cleanLink, 240) : '',
+        advanceMinOrderINR:
+          patch.advanceMinOrderINR !== undefined
+            ? Math.max(0, Math.min(1000000, Math.round(patch.advanceMinOrderINR)))
+            : undefined,
+        defaultAdvancePct:
+          patch.defaultAdvancePct !== undefined
+            ? Math.max(10, Math.min(100, Math.round(patch.defaultAdvancePct)))
+            : undefined,
+        shopPhone: clampString(patch.shopPhone, 32),
+        shopAddress: clampString(patch.shopAddress, 240),
+        taxScheme: patch.taxScheme,
+        compositionTaxRatePct: Number.isFinite(patch.compositionTaxRatePct)
+          ? Math.max(0, Math.min(10, patch.compositionTaxRatePct))
+          : 1,
+        invoicePrefix: clampString(patch.invoicePrefix, 16, 'INV'),
+        nextInvoiceNumber: Math.max(1, Math.floor(patch.nextInvoiceNumber || 1)),
+        updatedAt: serverTimestamp(),
+      })
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `shops/${SHOP_ID}`);
   }
@@ -1415,6 +1606,7 @@ async function syncAuthorizedUidsAcrossShop(ownerUid: string, activeUids: string
       authorizedUids: normalized,
       updatedAt: serverTimestamp(),
     });
+    await syncPublicStorefrontConfig(ownerUid, normalized);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `shops/${SHOP_ID}`);
   }
@@ -1430,6 +1622,7 @@ async function syncAuthorizedUidsAcrossShop(ownerUid: string, activeUids: string
     'bulkOrders',
     'campaigns',
     'customers',
+    'storefrontOrders',
   ];
 
   for (const sub of mutableSubs) {
